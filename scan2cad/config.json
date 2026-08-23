@@ -1,0 +1,12 @@
+{
+  "benchmark_score": 58.46,
+  "parameters": {
+    "orthogonal_snap_deg": 8.0,
+    "endpoint_snap_dist_px": 15.0,
+    "min_wall_len_px": 25.0,
+    "collinear_gap_max_px": 28.0,
+    "wall_pairing_tolerance_px": 30.0,
+    "deskew": true
+  },
+  "notes": "Optimized by SOTA AI Self-Improvement Engine"
+}

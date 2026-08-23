@@ -134,73 +134,199 @@ class FeatureDetector:
         # Detect line segments on the skeleton
         return self.detect_line_segments(skeleton)
 
+    @staticmethod
+    def _fit_circle(pts: np.ndarray, refine_iterations: int = 2) -> Optional[Tuple[float, float, float, np.ndarray]]:
+        """Least-squares circle through a point set: returns (cx, cy, radius, inlier_mask).
+
+        cv2.minEnclosingCircle does NOT give the centre of an arc -- for a quarter circle it
+        lands near the chord, not the hinge. Everything derived from it was therefore wrong:
+        the radius was not the door radius, the "hinge near a wall" test probed the wrong
+        pixel, and angles measured about it spanned ~200 degrees for a true 90-degree swing.
+
+        Solves the linear form 2ax + 2by + c = x^2 + y^2, then refits on points near the fitted
+        radius so a door leaf drawn with the arc does not drag the centre off.
+        """
+        pts = np.asarray(pts, dtype=np.float64)
+        if len(pts) < 6:
+            return None
+
+        active = pts
+        cx = cy = r = 0.0
+        for _ in range(max(1, refine_iterations)):
+            if len(active) < 6:
+                break
+            x, y = active[:, 0], active[:, 1]
+            A = np.column_stack([2.0 * x, 2.0 * y, np.ones(len(active))])
+            b = x * x + y * y
+            try:
+                sol, *_ = np.linalg.lstsq(A, b, rcond=None)
+            except np.linalg.LinAlgError:
+                return None
+            cx, cy, c = float(sol[0]), float(sol[1]), float(sol[2])
+            radius_sq = c + cx * cx + cy * cy
+            if radius_sq <= 1.0:
+                return None
+            r = float(np.sqrt(radius_sq))
+
+            d_all = np.hypot(pts[:, 0] - cx, pts[:, 1] - cy)
+            inliers = np.abs(d_all - r) <= 0.20 * r
+            if inliers.sum() < 6:
+                break
+            active = pts[inliers]
+
+        d_all = np.hypot(pts[:, 0] - cx, pts[:, 1] - cy)
+        return (cx, cy, r, np.abs(d_all - r) <= 0.20 * r)
+
+    @staticmethod
+    def _angular_span(angles_deg: np.ndarray) -> Tuple[float, float, float]:
+        """Returns (span, start, end) of a set of angles, in degrees, wrap-safe.
+
+        min()/max() of atan2 output is wrong twice over: an arc straddling +/-180 reports a
+        near-360 span, and a closed circle reports 360 and reads as a valid door swing. The
+        span is instead 360 minus the largest empty gap between consecutive sorted angles.
+        """
+        if angles_deg.size < 2:
+            return (0.0, 0.0, 0.0)
+
+        ordered = np.sort(angles_deg % 360.0)
+        gaps = np.diff(ordered)
+        wrap_gap = (ordered[0] + 360.0) - ordered[-1]
+
+        largest = max(float(gaps.max()) if gaps.size else 0.0, float(wrap_gap))
+        span = 360.0 - largest
+
+        if largest == wrap_gap:
+            return (span, float(ordered[0]), float(ordered[-1]))
+        idx = int(np.argmax(gaps))
+        return (span, float(ordered[idx + 1]), float(ordered[idx]))
+
     def detect_door_swings(
-        self, original_binary: np.ndarray, wall_mask: np.ndarray
+        self,
+        original_binary: np.ndarray,
+        wall_mask: np.ndarray,
+        wall_thickness_px: Optional[float] = None,
     ) -> List[Opening]:
-        """Detects door swing arcs (quarter circles) and associated door leaf openings."""
-        # Non-wall thin lines: extract curves with stroke radius <= 2.5px
-        dist = cv2.distanceTransform(original_binary, cv2.DIST_L2, 5)
-        thin_lines = ((dist > 0) & (dist <= 2.5)).astype(np.uint8) * 255
-        
-        # Find contours of thin curves
-        contours, _ = cv2.findContours(thin_lines, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
-        
-        # Distance from any wall
-        wall_dist = cv2.distanceTransform(cv2.bitwise_not(wall_mask), cv2.DIST_L2, 5) if wall_mask is not None else None
+        """Detects door swing arcs by fitting circles to skeleton branches.
+
+        Two earlier approaches failed for reasons worth recording, because both look reasonable:
+
+        1. Contours of thin strokes. cv2.findContours traces the perimeter of a stroke, out along
+           one edge and back along the other, so its length is twice the stroke and its
+           minEnclosingCircle centre sits near the chord rather than the arc centre. Angles
+           measured about that point spanned ~200 degrees for a true 90-degree swing.
+        2. Connected components of thin strokes. On a real drawing the swing arc touches its door
+           leaf, which touches the wall, which touches everything else: on the villa sample all
+           the arcs lived inside one 36,029-pixel component.
+
+        Skeletonizing and deleting junction pixels cuts the drawing into simple branches, so an
+        arc becomes its own branch and a least-squares circle through its pixels is meaningful.
+        Detection is deliberately conservative: a missing door is easy to add in CAD, while
+        hundreds of phantom doors make the export unusable.
+        """
         h_img, w_img = original_binary.shape[:2]
+        thickness = wall_thickness_px if (wall_thickness_px and wall_thickness_px > 1.0) else 4.0
+
+        # 1. Thin strokes only. A swing arc is drawn thin; walls are not.
+        dist = cv2.distanceTransform(original_binary, cv2.DIST_L2, 5)
+        thin = ((dist > 0) & (dist <= max(2.0, thickness * 0.8))).astype(np.uint8)
+        if thin.sum() == 0:
+            return []
+
+        # 2. Skeletonize and cut at junctions so each branch is a single simple curve.
+        skel = skeletonize(thin > 0).astype(np.uint8)
+        neighbour_kernel = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], np.uint8)
+        neighbours = cv2.filter2D(skel, -1, neighbour_kernel, borderType=cv2.BORDER_CONSTANT)
+        branches = skel.copy()
+        branches[(skel == 1) & (neighbours > 2)] = 0
+
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(branches, connectivity=8)
+
+        wall_dist = (
+            cv2.distanceTransform(cv2.bitwise_not(wall_mask), cv2.DIST_L2, 5)
+            if wall_mask is not None else None
+        )
+
+        min_radius = max(8.0, 2.5 * thickness)
+        max_radius = min(0.2 * min(h_img, w_img), 18.0 * thickness)
+        hinge_tolerance = max(10.0, 3.5 * thickness)
+        min_branch_px = max(12, int(3.5 * thickness))
 
         openings: List[Opening] = []
         door_id = 1
 
-        for cnt in contours:
-            if len(cnt) < 15:
+        for i in range(1, num_labels):
+            if stats[i, cv2.CC_STAT_AREA] < min_branch_px:
                 continue
 
-            # Fit minimum enclosing circle
-            (cx, cy), radius = cv2.minEnclosingCircle(cnt)
-            arc_len = cv2.arcLength(cnt, False)
+            ys, xs = np.where(labels == i)
+            pts = np.column_stack([xs, ys]).astype(np.float64)
 
-            # Plausible door swing radius (e.g. 15px to 85px)
-            if not (15.0 <= radius <= 85.0):
+            # Reject straight branches: walls, door leaves, dimension lines, witness lines.
+            centred = pts - pts.mean(axis=0)
+            eigenvalues = np.sort(np.linalg.eigvalsh(np.cov(centred.T)))
+            if eigenvalues[1] <= 0 or eigenvalues[0] / eigenvalues[1] < 0.015:
                 continue
 
-            # Check if near a wall boundary (door hinge must be anchored near a wall)
+            fit = self._fit_circle(pts)
+            if fit is None:
+                continue
+            cx, cy, radius, inliers = fit
+
+            if not (min_radius <= radius <= max_radius):
+                continue
+            if inliers.mean() < 0.85:  # the branch really is a circular arc
+                continue
+
+            angles = np.degrees(np.arctan2(pts[inliers, 1] - cy, pts[inliers, 0] - cx))
+            span, start_angle, end_angle = self._angular_span(angles)
+            if not (50.0 <= span <= 140.0):  # a door swings a quarter turn, give or take
+                continue
+
             ix, iy = int(round(cx)), int(round(cy))
-            if wall_dist is not None and (0 <= ix < w_img and 0 <= iy < h_img):
-                if wall_dist[iy, ix] > 35.0:
-                    continue  # In the middle of an open room (e.g. dining chair, table)
+            if not (0 <= ix < w_img and 0 <= iy < h_img):
+                continue
+            if wall_dist is not None and wall_dist[iy, ix] > hinge_tolerance:
+                continue  # hinge floating in open space: furniture, fixture, stair nosing
 
-            expected_len = 0.5 * np.pi * radius
-            if 0.4 * expected_len <= arc_len <= 5.0 * expected_len:
-                pts = cnt.reshape(-1, 2)
-                dists = np.hypot(pts[:, 0] - cx, pts[:, 1] - cy)
-                std_dist = np.std(dists)
+            openings.append(Opening(
+                id=f"DOOR_{door_id:03d}",
+                opening_type=OpeningType.DOOR,
+                center=Point2D(cx, cy),
+                width=radius,
+                thickness=10.0,
+                angle=start_angle,
+                swing=DoorSwing(
+                    hinge=Point2D(cx, cy),
+                    radius=radius,
+                    start_angle=start_angle,
+                    end_angle=end_angle,
+                ),
+            ))
+            door_id += 1
 
-                if std_dist < radius * 0.38:  # Good circle arc fit
-                    angles = np.degrees(np.arctan2(pts[:, 1] - cy, pts[:, 0] - cx))
-                    min_ang = float(np.min(angles))
-                    max_ang = float(np.max(angles))
+        return self._deduplicate_openings(openings)
 
-                    swing = DoorSwing(
-                        hinge=Point2D(cx, cy),
-                        radius=radius,
-                        start_angle=min_ang,
-                        end_angle=max_ang,
-                    )
+    @staticmethod
+    def _deduplicate_openings(openings: List[Opening], min_separation_px: float = 12.0) -> List[Opening]:
+        """Collapses arcs detected several times over -- inner and outer edge of one drawn swing.
 
-                    opening = Opening(
-                        id=f"DOOR_{door_id:03d}",
-                        opening_type=OpeningType.DOOR,
-                        center=Point2D(cx, cy),
-                        width=radius,
-                        thickness=10.0,
-                        angle=min_ang,
-                        swing=swing,
-                    )
-                    openings.append(opening)
-                    door_id += 1
+        A door swing drawn as a stroke of any width yields two contours, and thresholding often
+        fragments it into more. Without this, one door on the sheet becomes three in the DXF.
+        """
+        kept: List[Opening] = []
+        for op in sorted(openings, key=lambda o: -o.width):
+            duplicate = False
+            for existing in kept:
+                gap = math.hypot(op.center.x - existing.center.x, op.center.y - existing.center.y)
+                if gap <= max(min_separation_px, 0.35 * existing.width):
+                    duplicate = True
+                    break
+            if not duplicate:
+                kept.append(op)
 
-        return openings
+        for idx, op in enumerate(kept, 1):
+            op.id = f"DOOR_{idx:03d}"
+        return kept
 
     def detect_windows(
         self, original_binary: np.ndarray, wall_mask: np.ndarray, walls: List[Wall]
@@ -284,7 +410,7 @@ class FeatureDetector:
         mask_lines = self.detect_line_segments(wall_mask)
         raw_centerlines = gray_lines + direct_lines + mask_lines
         
-        door_openings = self.detect_door_swings(binary, wall_mask)
+        door_openings = self.detect_door_swings(binary, wall_mask, wall_thickness_px=int_thick_px)
 
         return {
             "wall_mask": wall_mask,
