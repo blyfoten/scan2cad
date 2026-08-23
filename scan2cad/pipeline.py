@@ -23,10 +23,8 @@ from scan2cad.models import (
 from scan2cad.preprocess import ImagePreprocessor
 from scan2cad.detection import FeatureDetector
 from scan2cad.scale_dimension import ScaleAndDimensionAnalyzer
-from scan2cad.vectorizer import GeometricVectorizer
 from scan2cad.cad_exporter import CADExporter
 from scan2cad.ai_analyzer import AIAnalyzer
-from scan2cad.ai_precision_reconstructor import AIPrecisionReconstructor
 from scan2cad.sdf_vectorizer import SDFVectorizer
 from scan2cad.semantic_layerizer import SemanticLayerizer
 
@@ -48,12 +46,10 @@ class FloorPlanReconstructor:
         self.preprocessor = ImagePreprocessor(deskew=deskew)
         self.detector = FeatureDetector(orthogonal_tolerance_deg=orthogonal_snap_deg)
         self.scale_analyzer = ScaleAndDimensionAnalyzer(default_units=target_unit)
-        self.vectorizer = GeometricVectorizer(
-            orthogonal_snap_deg=orthogonal_snap_deg,
-            endpoint_snap_dist_px=endpoint_snap_dist_px,
-            collinear_max_gap_px=collinear_gap_max_px,
-            min_wall_len_px=min_wall_len_px,
-        )
+        # Walls and rooms come from SDFVectorizer. GeometricVectorizer (the legacy Hough-line
+        # and double-wall-pairing path) and AIPrecisionReconstructor were constructed here but
+        # never called, which misled both readers and the AI critic into patching dead code.
+        # Both modules remain on disk; nothing in the pipeline reaches them.
         self.sdf_vectorizer = SDFVectorizer(
             orthogonal_tolerance_deg=orthogonal_snap_deg,
             snap_distance_px=endpoint_snap_dist_px,
@@ -63,7 +59,6 @@ class FloorPlanReconstructor:
         self.semantic_layerizer = SemanticLayerizer()
         self.exporter = CADExporter(target_unit=target_unit)
         self.ai_analyzer = AIAnalyzer()
-        self.precision_reconstructor = AIPrecisionReconstructor()
 
     def reconstruct(
         self,

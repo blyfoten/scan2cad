@@ -1,15 +1,32 @@
+# Core pipeline
 ezdxf>=1.4.0
 opencv-python>=4.8.0
 numpy>=1.24.0
 scipy>=1.10.0
 scikit-image>=0.21.0
 shapely>=2.0.0
+networkx>=3.0
+matplotlib>=3.7.0
 pillow>=10.0.0
+
+# Web studio
 fastapi>=0.100.0
 uvicorn>=0.22.0
 python-multipart>=0.0.6
 jinja2>=3.1.0
-pytesseract>=0.3.10
-pdf2image>=1.16.0
 pydantic>=2.0.0
+
+# OCR: dimension text and scale annotations. Missing -> run_ocr() returns nothing and the
+# pipeline falls back to an estimated scale without reporting why.
+easyocr>=1.7.0
+pytesseract>=0.3.10
+
+# Vision models: orientation/crop preprocessing and the benchmark AI critic.
+google-genai>=1.0.0
+openai>=1.30.0
+
+# PDF input. Also requires poppler on PATH.
+pdf2image>=1.16.0
+
+# Tests
 pytest>=7.4.0

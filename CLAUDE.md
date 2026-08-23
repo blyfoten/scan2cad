@@ -4,28 +4,29 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Commands
 
-All commands assume the repo root as cwd. There is no packaging config (no `pyproject.toml` /
-`setup.py`), so the `scan2cad` package is importable only via the cwd — always use `python -m pytest`,
-never bare `pytest`.
+All commands assume the repo root as cwd.
 
 ```bash
-python -m pytest tests/ -q                       # full suite (~30s, 15 tests, all passing)
-python -m pytest tests/test_pipeline.py -v       # one file
-python -m pytest tests/test_pipeline.py::test_full_reconstruction_pipeline -v   # one test
+pytest -q                                        # full suite (~33s, 23 tests, all passing)
+pytest tests/test_pipeline.py -v                 # one file
+pytest tests/test_pipeline.py::test_full_reconstruction_pipeline -v   # one test
 
 python -m scan2cad.cli -i blueprint.png -o out.dwg --unit m          # CLI conversion
 python -m scan2cad.cli -i in.png -o out.dwg --calib "150,680,850,680,7.00" --svg-preview p.svg
 python -m scan2cad.ui.app                                            # web studio on 127.0.0.1:8000
 python examples/demo_sample.py                                       # synthesize a plan + reconstruct it
 
-python -m scan2cad.self_improvement.runner --no-ai       # benchmark examples/input/ (~15s/image)
-python -m scan2cad.self_improvement.runner               # + AI critic (~50-90s/image, billed API calls)
+python -m scan2cad.self_improvement.runner --no-ai       # deterministic benchmark of examples/input/
+python -m scan2cad.self_improvement.runner               # + AI critic (billed API calls)
+python -m scan2cad.self_improvement.runner --eval-gt     # + score against ground truth (the only real reference)
 python -m scan2cad.self_improvement.runner --auto-tune   # + hyperparameter search, writes scan2cad/config.json
+python -m scan2cad.self_improvement.runner --ai-preprocess   # opt into AI crop/rotate (makes runs non-comparable)
 ```
 
-`--eval-gt` is parsed and stored as `self.eval_gt` but never read — the flag does nothing.
+Benchmark runs are deterministic by default: AI preprocessing is off, because it re-crops and
+re-rotates per call and moved sample scores by up to 24 points between runs of identical code.
 
-There is no linter or formatter configured, and the working tree is not a git repository.
+There is no linter or formatter configured.
 
 ## Architecture
 
@@ -69,11 +70,11 @@ Stage order in `reconstruct()`:
 
 ### Things that will mislead you if you only skim
 
-- `pipeline.py` constructs `GeometricVectorizer` (`vectorizer.py`) and `AIPrecisionReconstructor`
-  (`ai_precision_reconstructor.py`) in `__init__`, but **never calls them**. `vectorizer.py` is the
-  legacy Hough-line / double-wall-pairing path that `SDFVectorizer` replaced; both files still carry
-  live tests and are still fed to the AI critic as context. Don't assume a change there affects
-  output — verify it's on the call path first.
+- `vectorizer.py` (`GeometricVectorizer`, the legacy Hough-line / double-wall-pairing path that
+  `SDFVectorizer` replaced) and `ai_precision_reconstructor.py` are **not on the call path**. The
+  pipeline used to construct both without ever calling them; those constructions are gone, and both
+  modules are excluded from the AI critic's context. They remain on disk — a change there cannot
+  affect output, so verify the call path before editing either.
 - Layer names exist in two unrelated places: `CADExporter._setup_layers` defines the layers actually
   written to DXF (`WALLS_EXTERIOR`, `WALLS_INTERIOR`, `DOORS`, `WINDOWS`, `DIMENSIONS`,
   `ROOM_LABELS`, …), while `SemanticLayerizer.LAYER_MAPPING` holds AIA-style names (`A-WALL-EXTR`, …)
@@ -90,8 +91,8 @@ Stage order in `reconstruct()`:
 Nearly every external capability is wrapped in a bare `except: pass`: OCR engines, PDF rendering, AI
 providers, DWG conversion. A run that produces zero dimensions or no AI metadata usually means a
 missing dependency or key, not a logic bug — check for the module before debugging the algorithm.
-`requirements.txt` is incomplete: `easyocr`, `matplotlib`, `networkx`, `google-genai`, `openai`, and
-`anthropic` are all imported but unlisted.
+`requirements.txt` and `pyproject.toml` now list every import, with the optional groups
+(`ocr`, `ai`, `pdf`) marking what degrades silently when absent.
 
 ## AI provider usage
 
@@ -117,24 +118,23 @@ do this, and so should any repro you write.
 to critique the render alongside the source code (`ai_critic` + `codebase_reader`), and writes
 Markdown/HTML reports plus proposed code patches into `examples/benchmark_results/`.
 
-**Most of this subsystem is wired up but never runs.** `BenchmarkRunner.__init__` constructs
-`reward_engine`, `gt_benchmarker`, and `agentic_evolver`, and no other line of `runner.py` references
-any of them. So the composite reward (fidelity .35 / topology .25 / rooms .20 / cleanliness .10 / AI
-sanity .10), the ground-truth distortion loop in `ground_truth_evaluator` + `distortion_generator`,
-and the `agentic_evolver` prompt are all dead on the `runner` path — reachable only by importing them
-directly (which is what `tests/` does). What a benchmark run *actually* exercises is:
-`MetricEvaluator` → `VisualDiffEngine` → `AICritic` → `CodeImprover` → reports, plus `optimizer`
-under `--auto-tune`. Patch proposals are advisory text; nothing applies them.
+A plain run exercises `MetricEvaluator` → `VisualDiffEngine` → `AICritic` → `CodeImprover` →
+reports; `--eval-gt` adds `GroundTruthBenchmarker` + `SyntheticDistortionEngine` + `RewardEngine`,
+and `--auto-tune` adds `optimizer`. Patch proposals are advisory text; nothing applies them.
+`agentic_evolver` is still constructed and never called.
 
-Two structural limits worth knowing before trusting any output from this loop:
+**Two scoring modes, and the difference matters.** Without `--eval-gt`, `MetricEvaluator` scores
+walls against `geometry_mask` — the pipeline's own preprocessing output — so it cannot detect its
+own preprocessing failures. `reference_coverage` and the `degenerate_reference` flag guard that
+case (a collapsed mask scales the score down and prints a warning) but they are a guard, not a
+reference. `--eval-gt` renders ground-truth CAD, distorts it, and scores against the ground-truth
+geometry warped into the reconstruction's frame — that is the only mode with a real reference.
 
-- **The score has no ground truth.** `MetricEvaluator` scores reconstructed walls against
-  `geometry_mask` — the pipeline's *own* preprocessing output. When preprocessing drops the drawing,
-  the reference drops with it and the score goes *up*. A sheet reconstructed as 2 walls currently
-  outscores one reconstructed as 78.
-- **The critic cannot see the vectorizer.** `CodebaseReader.CORE_MODULES` omits `sdf_vectorizer.py`
-  (every wall and room comes from there) while including the dead `vectorizer.py`, so proposed
-  patches land on modules that cannot affect wall output.
+Known limit of the ground-truth mode: `build_reference_mask` binarizes the whole render, so the
+reference includes dimension lines and hatching, not just walls, and reconstructed walls are drawn
+at full thickness against thin reference strokes. Recall is therefore more meaningful than
+precision. The corpus also renders thick strokes, so it cannot reproduce hairline-stroke
+preprocessing failures — the class of bug that lost two sheets in the sample corpus.
 
 ## Conventions
 

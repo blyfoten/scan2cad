@@ -12,14 +12,21 @@ def test_codebase_reader():
     reader = CodebaseReader()
     sources = reader.get_all_core_sources()
     assert len(sources) >= 5
-    assert "scan2cad/vectorizer.py" in sources
     assert "scan2cad/detection.py" in sources
     assert "scan2cad/preprocess.py" in sources
-    assert "scan2cad/ai_precision_reconstructor.py" in sources
+
+    # The critic must see the module that actually produces walls and rooms. Its absence is
+    # why proposed wall fixes kept landing on extract_wall_mask, which only feeds door detection.
+    assert "scan2cad/sdf_vectorizer.py" in sources
+    assert "scan2cad/semantic_layerizer.py" in sources
+
+    # Modules the pipeline never calls must stay out: patches there cannot change output.
+    assert "scan2cad/vectorizer.py" not in sources
+    assert "scan2cad/ai_precision_reconstructor.py" not in sources
 
     context_prompt = reader.build_codebase_context_prompt(max_chars_per_file=500)
     assert "### SCAN2CAD SOURCE CODE ARCHITECTURE" in context_prompt
-    assert "GeometricVectorizer" in context_prompt or "scan2cad/vectorizer.py" in context_prompt
+    assert "SDFVectorizer" in context_prompt or "scan2cad/sdf_vectorizer.py" in context_prompt
 
 
 def test_code_improver_record(tmp_path):

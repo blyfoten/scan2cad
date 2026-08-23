@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scan2cad"
+version = "1.0.0"
+description = "Convert scanned architectural blueprints into layered AutoCAD DWG/DXF vector files"
+readme = "README.md"
+requires-python = ">=3.10"
+
+dependencies = [
+    "ezdxf>=1.4.0",
+    "opencv-python>=4.8.0",
+    "numpy>=1.24.0",
+    "scipy>=1.10.0",
+    "scikit-image>=0.21.0",
+    "shapely>=2.0.0",
+    "networkx>=3.0",
+    "matplotlib>=3.7.0",
+    "pillow>=10.0.0",
+    "fastapi>=0.100.0",
+    "uvicorn>=0.22.0",
+    "python-multipart>=0.0.6",
+    "jinja2>=3.1.0",
+    "pydantic>=2.0.0",
+]
+
+[project.optional-dependencies]
+# OCR feeds dimension parsing and scale estimation. Without it run_ocr() returns nothing
+# and the pipeline silently falls back to an estimated scale.
+ocr = [
+    "easyocr>=1.7.0",
+    "pytesseract>=0.3.10",
+]
+# Vision models for orientation/crop preprocessing and the benchmark critic.
+ai = [
+    "google-genai>=1.0.0",
+    "openai>=1.30.0",
+]
+# Rendering the first page of a PDF blueprint. Also needs poppler on PATH.
+pdf = [
+    "pdf2image>=1.16.0",
+]
+dev = [
+    "pytest>=7.4.0",
+]
+
+[project.scripts]
+scan2cad = "scan2cad.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["scan2cad*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Without this the package resolves only from the repository root, so bare `pytest` fails
+# where `python -m pytest` succeeds.
+pythonpath = ["."]

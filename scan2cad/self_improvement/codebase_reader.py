@@ -9,11 +9,16 @@ from typing import Dict, Any, List, Optional
 class CodebaseReader:
     """Reads, indexes, and packages Scan2CAD source code files for the AI Improvement Model."""
 
+    # Modules actually on the reconstruction call path. sdf_vectorizer.py produces every wall
+    # and every room, and was previously absent here -- so the critic proposed wall fixes against
+    # extract_wall_mask (door/window detection only) and could not reach the real vectorizer.
+    # vectorizer.py and ai_precision_reconstructor.py are deliberately excluded: the pipeline
+    # does not call them, so patches landing there cannot change output.
     CORE_MODULES = [
         "scan2cad/preprocess.py",
         "scan2cad/detection.py",
-        "scan2cad/vectorizer.py",
-        "scan2cad/ai_precision_reconstructor.py",
+        "scan2cad/sdf_vectorizer.py",
+        "scan2cad/semantic_layerizer.py",
         "scan2cad/ai_analyzer.py",
         "scan2cad/pipeline.py",
         "scan2cad/cad_exporter.py",
