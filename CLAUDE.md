@@ -130,11 +130,16 @@ case (a collapsed mask scales the score down and prints a warning) but they are 
 reference. `--eval-gt` renders ground-truth CAD, distorts it, and scores against the ground-truth
 geometry warped into the reconstruction's frame — that is the only mode with a real reference.
 
-Known limit of the ground-truth mode: `build_reference_mask` binarizes the whole render, so the
+Ground-truth rendering lives in `svg_render.py` (full SVG path grammar, group transforms,
+real stroke widths) and in `render_cad_to_image` (ezdxf's drawing frontend, `ColorPolicy.BLACK`
+on a white ground so ACI colour 7 is not invisible). Both replaced hand-rolled renderers that
+silently corrupted the reference — if you touch either, render a corpus file and look at it.
+
+Known limits of the ground-truth mode: `build_reference_mask` binarizes the whole render, so the
 reference includes dimension lines and hatching, not just walls, and reconstructed walls are drawn
-at full thickness against thin reference strokes. Recall is therefore more meaningful than
-precision. The corpus also renders thick strokes, so it cannot reproduce hairline-stroke
-preprocessing failures — the class of bug that lost two sheets in the sample corpus.
+at full thickness against thin reference strokes — recall is more meaningful than precision. And
+the corpus consists of dense sheets (8–13% ink, long connected runs), so it cannot reproduce the
+sparse high-resolution hairline sheets (~1% ink) that exposed the binarization bug.
 
 ## Conventions
 
