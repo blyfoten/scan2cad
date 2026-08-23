@@ -154,6 +154,13 @@ Known limits of the ground-truth mode, in the order they distort results:
 - The corpus is dense sheets (8–13% ink, long connected runs), so it still cannot reproduce the
   sparse high-resolution hairline sheets (~1% ink) that exposed the binarization bug.
 
+One measured surprise now that a real reference exists: `optimizer.DEFAULT_PARAMETERS`
+(`min_wall_len_px` 25, `orthogonal_snap_deg` 8) — what the benchmark runs with when no
+`config.json` exists — scores **worse on every ground-truth sample** than
+`FloorPlanReconstructor`'s own constructor defaults (18 and 10): mean 30.04 against 39.57.
+Those harness defaults were never validated against anything. `--auto-tune` can now settle
+this honestly; until it does, the constructor defaults are the better starting point.
+
 ## Conventions
 
 - Pixel coordinates everywhere upstream of `CADExporter`; real-world units only after
