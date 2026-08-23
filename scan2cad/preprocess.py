@@ -167,11 +167,26 @@ class ImagePreprocessor:
         # Combine both for robust extraction
         binary = cv2.bitwise_or(otsu, adaptive)
 
-        # Small morphological cleanup to remove single pixel noise
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
-        binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
+        # Remove speckle without eroding strokes.
+        #
+        # This used to be a 2x2 MORPH_OPEN, which by definition deletes any stroke thinner than
+        # the kernel. On a 3308px architectural print whose linework is 1-2px wide that destroyed
+        # 68% of the ink, and the geometry mask downstream collapsed to 0.038% of the sheet -- so
+        # the drawing was gone before vectorization ever ran. An area filter drops isolated specks
+        # while leaving a one-pixel-wide wall line fully intact.
+        binary = self.despeckle(binary)
 
         return binary
+
+    def despeckle(self, binary: np.ndarray, min_component_area: int = 3) -> np.ndarray:
+        """Drops isolated noise blobs while preserving thin continuous strokes."""
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+        if num_labels <= 1:
+            return binary
+
+        keep = np.zeros(num_labels, dtype=bool)
+        keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= min_component_area
+        return np.where(keep[labels], 255, 0).astype(np.uint8)
 
     def separate_text_and_geometry(
         self, binary: np.ndarray, max_text_height_ratio: float = 0.04

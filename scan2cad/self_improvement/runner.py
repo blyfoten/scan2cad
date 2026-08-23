@@ -148,7 +148,7 @@ class BenchmarkRunner:
                 # 3. Multimodal SOTA AI Critic Evaluation
                 critique_data = {}
                 if self.use_ai_critic and self.critic.is_available():
-                    print(f"    -> Running AI critic...")
+                    print(f"    -> Running SOTA AI Critic (Gemini 3.7 / GPT-5.6 Sol)...")
                     critique_data = self.critic.critique(three_panel, eval_res)
                     if "recommended_parameter_tuning" in critique_data:
                         critic_suggestions.append(critique_data["recommended_parameter_tuning"])

@@ -98,9 +98,11 @@ missing dependency or key, not a logic bug — check for the module before debug
 `.env` at the repo root is loaded manually by `ai_analyzer._load_env()` (no python-dotenv), and only
 `GEMINI_API_KEY` / `OPENAI_API_KEY` are actually read by the code.
 
-Every AI call site iterates a list of model names and falls through to the next on exception, so the
-lists mix real and speculative IDs (`gemini-3.7-flash`, `gpt-5.6-sol`, …); unavailable ones cost a
-failed request each. Call sites: `ai_analyzer.py`, `ai_precision_reconstructor.py`,
+Every AI call site iterates a list of model names newest-first and falls through to the next on
+exception (`gemini-3.7-flash` → `gemini-3.1-pro-preview` → `gemini-2.5-pro`; `gpt-5.6-sol` →
+`gpt-5.6-terra` → `o3-mini` → `gpt-4o`). These IDs are current and served by both providers —
+verify against `client.models.list()` before assuming one is wrong, since they postdate most
+training cutoffs. Call sites: `ai_analyzer.py`, `ai_precision_reconstructor.py`,
 `self_improvement/ai_critic.py`, `self_improvement/reward_engine.py`.
 
 Pass `use_ai=False` to `FloorPlanReconstructor` for deterministic, offline behavior — the tests all
