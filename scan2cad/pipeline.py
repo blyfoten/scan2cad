@@ -1,0 +1,337 @@
+"""Main reconstruction pipeline connecting preprocessing, detection, scale, vectorization, and CAD export."""
+
+from __future__ import annotations
+import os
+import math
+from typing import Tuple, Dict, Any, Optional, List
+import numpy as np
+import cv2
+
+from scan2cad.models import (
+    Point2D,
+    LineSegment,
+    Wall,
+    WallType,
+    Opening,
+    OpeningType,
+    Room,
+    DimensionAnnotation,
+    ScaleInfo,
+    UnitType,
+    FloorPlanData,
+)
+from scan2cad.preprocess import ImagePreprocessor
+from scan2cad.detection import FeatureDetector
+from scan2cad.scale_dimension import ScaleAndDimensionAnalyzer
+from scan2cad.vectorizer import GeometricVectorizer
+from scan2cad.cad_exporter import CADExporter
+from scan2cad.ai_analyzer import AIAnalyzer
+from scan2cad.ai_precision_reconstructor import AIPrecisionReconstructor
+from scan2cad.sdf_vectorizer import SDFVectorizer
+from scan2cad.semantic_layerizer import SemanticLayerizer
+
+
+class FloorPlanReconstructor:
+    """End-to-end reconstructor from scanned drawing raster to CAD DWG/DXF with SDF Medial Axis and Manhattan Regularization."""
+
+    def __init__(
+        self,
+        deskew: bool = True,
+        target_unit: UnitType = UnitType.METERS,
+        orthogonal_snap_deg: float = 10.0,
+        endpoint_snap_dist_px: float = 20.0,
+        min_wall_len_px: float = 18.0,
+        collinear_gap_max_px: float = 35.0,
+        use_ai: bool = True,
+    ):
+        self.use_ai = use_ai
+        self.preprocessor = ImagePreprocessor(deskew=deskew)
+        self.detector = FeatureDetector(orthogonal_tolerance_deg=orthogonal_snap_deg)
+        self.scale_analyzer = ScaleAndDimensionAnalyzer(default_units=target_unit)
+        self.vectorizer = GeometricVectorizer(
+            orthogonal_snap_deg=orthogonal_snap_deg,
+            endpoint_snap_dist_px=endpoint_snap_dist_px,
+            collinear_max_gap_px=collinear_gap_max_px,
+            min_wall_len_px=min_wall_len_px,
+        )
+        self.sdf_vectorizer = SDFVectorizer(
+            orthogonal_tolerance_deg=orthogonal_snap_deg,
+            snap_distance_px=endpoint_snap_dist_px,
+            collinear_max_gap_px=collinear_gap_max_px,
+            min_wall_len_px=min_wall_len_px,
+        )
+        self.semantic_layerizer = SemanticLayerizer()
+        self.exporter = CADExporter(target_unit=target_unit)
+        self.ai_analyzer = AIAnalyzer()
+        self.precision_reconstructor = AIPrecisionReconstructor()
+
+    def reconstruct(
+        self,
+        file_source: Any,
+        manual_calibration: Optional[Dict[str, Any]] = None,
+        custom_scale: Optional[float] = None,
+    ) -> Tuple[FloorPlanData, Dict[str, Any]]:
+        """Runs the complete analysis and CAD reconstruction with optional AI vision assistance."""
+        # 1. Load initial image
+        loaded_bgr = self.preprocessor.load_image(file_source)
+        h_orig, w_orig = loaded_bgr.shape[:2]
+
+        ai_meta = {}
+        processed_bgr = loaded_bgr.copy()
+
+        # 2. AI Multimodal Preprocessing (Orientation, Auto-Crop, Room Tagging)
+        if self.use_ai and self.ai_analyzer.is_available():
+            try:
+                ai_meta = self.ai_analyzer.analyze_drawing(loaded_bgr)
+                rot = ai_meta.get("rotation_deg", 0)
+                if rot == 90:
+                    processed_bgr = cv2.rotate(processed_bgr, cv2.ROTATE_90_CLOCKWISE)
+                elif rot == 180:
+                    processed_bgr = cv2.rotate(processed_bgr, cv2.ROTATE_180)
+                elif rot == 270:
+                    processed_bgr = cv2.rotate(processed_bgr, cv2.ROTATE_90_COUNTERCLOCKWISE)
+
+                # Auto-crop to floor plan region if valid
+                crop_box = ai_meta.get("crop_box_normalized")
+                if crop_box and len(crop_box) == 4:
+                    ymin, xmin, ymax, xmax = crop_box
+                    if 0 <= ymin < ymax <= 1 and 0 <= xmin < xmax <= 1:
+                        cur_h, cur_w = processed_bgr.shape[:2]
+                        # Add 2% padding
+                        pad_y = int(cur_h * 0.02)
+                        pad_x = int(cur_w * 0.02)
+                        y1 = max(0, int(ymin * cur_h) - pad_y)
+                        y2 = min(cur_h, int(ymax * cur_h) + pad_y)
+                        x1 = max(0, int(xmin * cur_w) - pad_x)
+                        x2 = min(cur_w, int(xmax * cur_w) + pad_x)
+                        if (y2 - y1) > 100 and (x2 - x1) > 100:
+                            processed_bgr = processed_bgr[y1:y2, x1:x2]
+            except Exception as e:
+                print(f"[FloorPlanReconstructor] AI preprocessing notice: {e}")
+
+        # 3. Geometric Image Preprocessing
+        prep = self.preprocessor.process(processed_bgr)
+        h, w = prep["height"], prep["width"]
+
+        # 4. Feature Detection (Walls, Openings)
+        det = self.detector.detect_all(
+            prep["original_bgr"],
+            prep["binary"],
+            prep["geometry_mask"],
+            gray=prep["gray"],
+        )
+
+        # 5. OCR & Scale Detection
+        ocr_results = self.scale_analyzer.run_ocr(prep["gray"])
+        thin_lines = self.detector.detect_line_segments(prep["text_mask"])
+        dimensions = self.scale_analyzer.associate_dimensions_with_lines(ocr_results, thin_lines)
+
+        # Scale determination
+        if custom_scale is not None and custom_scale > 0:
+            scale_info = ScaleInfo(
+                units_per_pixel=custom_scale,
+                unit=UnitType.METERS,
+                source="MANUAL_CUSTOM",
+            )
+        elif manual_calibration:
+            scale_info = self.scale_analyzer.calibrate_from_two_points(
+                p1=manual_calibration["p1"],
+                p2=manual_calibration["p2"],
+                real_distance=manual_calibration["real_distance"],
+                unit=manual_calibration.get("unit", UnitType.METERS),
+            )
+        elif ai_meta.get("scale") == "1:50":
+            # Scale 1:50 on A2 paper: 1px is approx 0.015m - 0.025m depending on crop resolution
+            scale_info = ScaleInfo(
+                units_per_pixel=12.0 / w,  # Typical house width 12m
+                unit=UnitType.METERS,
+                source="AI_SCALE_1:50",
+                confidence=0.95,
+            )
+        else:
+            scale_info = self.scale_analyzer.estimate_scale(dimensions, (h, w))
+
+        # 6. Medial Axis SDF & Manhattan Regularized Vectorization
+        sdf_res = self.sdf_vectorizer.vectorize(
+            binary_mask=prep["binary"],
+            geometry_mask=prep["geometry_mask"],
+            scale=scale_info,
+        )
+
+        walls = sdf_res["walls"]
+        rooms = sdf_res["rooms"]
+
+        # Windows and Openings
+        windows = self.detector.detect_windows(prep["binary"], det.get("wall_mask", prep["geometry_mask"]), walls)
+        all_openings = det.get("doors", []) + windows
+
+        # Classify into CAD layers (Exterior vs Interior walls)
+        layer_meta = self.semantic_layerizer.classify_and_layerize(
+            walls=walls,
+            openings=all_openings,
+            rooms=rooms,
+            scale=scale_info,
+        )
+
+        # Enrich rooms with AI detected names if available
+        ai_rooms = ai_meta.get("rooms", [])
+        if ai_rooms:
+            for idx, r in enumerate(rooms):
+                if idx < len(ai_rooms):
+                    r.name = ai_rooms[idx].get("name", r.name)
+
+        floor_plan = FloorPlanData(
+            image_width=w,
+            image_height=h,
+            scale=scale_info,
+            walls=walls,
+            openings=all_openings,
+            rooms=rooms,
+            dimensions=dimensions,
+            metadata={
+                "skew_angle": prep["skew_angle"],
+                "ocr_count": len(ocr_results),
+                "wall_count": len(walls),
+                "room_count": len(rooms),
+                "door_count": len(det.get("doors", [])),
+                "window_count": len(windows),
+                "ai_assisted": bool(ai_meta),
+                "layer_summary": {
+                    "exterior_walls": len(layer_meta["exterior_walls"]),
+                    "interior_walls": len(layer_meta["interior_walls"]),
+                },
+                "ai_meta": ai_meta,
+            },
+        )
+
+        debug_data = {
+            "preprocessed": prep,
+            "detection": det,
+            "ocr_results": ocr_results,
+            "ai_meta": ai_meta,
+        }
+
+        return floor_plan, debug_data
+
+    def process_and_export(
+        self,
+        file_source: Any,
+        output_path: str,
+        manual_calibration: Optional[Dict[str, Any]] = None,
+        custom_scale: Optional[float] = None,
+        render_png: bool = True,
+        render_jpg: bool = True,
+    ) -> Dict[str, Any]:
+        """Runs reconstruction and saves to DWG, DXF, PNG, and JPG files."""
+        floor_plan, debug_data = self.reconstruct(file_source, manual_calibration, custom_scale)
+        orig_bgr = debug_data["preprocessed"]["original_bgr"]
+        export_res = self.exporter.export(
+            floor_plan,
+            output_path,
+            render_png=render_png,
+            render_jpg=render_jpg,
+            original_bgr=orig_bgr,
+        )
+        return {
+            "files": export_res,
+            "floor_plan": floor_plan,
+            "debug": debug_data,
+        }
+
+    def generate_svg_preview(self, floor_plan: FloorPlanData) -> str:
+        """Renders an SVG string of the reconstructed floor plan for instant browser preview."""
+        w = floor_plan.image_width
+        h = floor_plan.image_height
+
+        svg_parts = [
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
+            f'style="background-color: #1e1e2f; width: 100%; height: 100%;">'
+        ]
+
+        # Room fills
+        for room in floor_plan.rooms:
+            if room.boundary:
+                pts_str = " ".join(f"{p.x:.1f},{p.y:.1f}" for p in room.boundary)
+                svg_parts.append(
+                    f'<polygon points="{pts_str}" fill="rgba(56, 189, 248, 0.12)" stroke="#38bdf8" stroke-width="1" stroke-dasharray="4" />'
+                )
+                svg_parts.append(
+                    f'<text x="{room.centroid.x:.1f}" y="{room.centroid.y:.1f}" fill="#38bdf8" '
+                    f'font-size="14" font-family="sans-serif" text-anchor="middle" font-weight="bold">'
+                    f'{room.name}</text>'
+                )
+                svg_parts.append(
+                    f'<text x="{room.centroid.x:.1f}" y="{room.centroid.y + 16:.1f}" fill="#94a3b8" '
+                    f'font-size="11" font-family="sans-serif" text-anchor="middle">'
+                    f'{room.area:.1f} m²</text>'
+                )
+
+        # Walls (Exterior = Cyan, Interior = Emerald)
+        for wall in floor_plan.walls:
+            stroke_color = "#06b6d4" if wall.wall_type == WallType.EXTERIOR else "#10b981"
+            thick = max(2.0, wall.thickness_px)
+
+            if wall.polygon and len(wall.polygon) == 4:
+                pts_str = " ".join(f"{p.x:.1f},{p.y:.1f}" for p in wall.polygon)
+                svg_parts.append(
+                    f'<polygon points="{pts_str}" fill="{stroke_color}" fill-opacity="0.3" stroke="{stroke_color}" stroke-width="1.5" />'
+                )
+            else:
+                s, e = wall.centerline.start, wall.centerline.end
+                svg_parts.append(
+                    f'<line x1="{s.x:.1f}" y1="{s.y:.1f}" x2="{e.x:.1f}" y2="{e.y:.1f}" stroke="{stroke_color}" stroke-width="{thick:.1f}" stroke-linecap="round" />'
+                )
+
+            # Centerline (dashed)
+            s, e = wall.centerline.start, wall.centerline.end
+            svg_parts.append(
+                f'<line x1="{s.x:.1f}" y1="{s.y:.1f}" x2="{e.x:.1f}" y2="{e.y:.1f}" stroke="#64748b" stroke-width="1" stroke-dasharray="3,3" />'
+            )
+
+        # Doors & Windows
+        for op in floor_plan.openings:
+            if op.opening_type == OpeningType.DOOR and op.swing:
+                hx, hy = op.swing.hinge.x, op.swing.hinge.y
+                r = op.swing.radius
+                sa_rad = math.radians(op.swing.start_angle)
+                ea_rad = math.radians(op.swing.end_angle)
+
+                x1 = hx + r * math.cos(sa_rad)
+                y1 = hy + r * math.sin(sa_rad)
+                x2 = hx + r * math.cos(ea_rad)
+                y2 = hy + r * math.sin(ea_rad)
+
+                # SVG Arc
+                svg_parts.append(
+                    f'<path d="M {hx:.1f},{hy:.1f} L {x1:.1f},{y1:.1f} A {r:.1f} {r:.1f} 0 0 1 {x2:.1f} {y2:.1f}" '
+                    f'fill="none" stroke="#facc15" stroke-width="1.8" stroke-dasharray="2,2" />'
+                )
+            elif op.opening_type == OpeningType.WINDOW:
+                cx, cy = op.center.x, op.center.y
+                w_half = op.width / 2.0
+                rad = math.radians(op.angle)
+                dx = w_half * math.cos(rad)
+                dy = w_half * math.sin(rad)
+                svg_parts.append(
+                    f'<line x1="{cx - dx:.1f}" y1="{cy - dy:.1f}" x2="{cx + dx:.1f}" y2="{cy + dy:.1f}" stroke="#e879f9" stroke-width="3.5" stroke-linecap="square" />'
+                )
+
+        # Dimensions
+        for dim in floor_plan.dimensions:
+            s, e = dim.start_point, dim.end_point
+            tx, ty = dim.text_position.x, dim.text_position.y
+            svg_parts.append(
+                f'<line x1="{s.x:.1f}" y1="{s.y:.1f}" x2="{e.x:.1f}" y2="{e.y:.1f}" stroke="#f87171" stroke-width="1" />'
+            )
+            svg_parts.append(
+                f'<circle cx="{s.x:.1f}" cy="{s.y:.1f}" r="2.5" fill="#f87171" />'
+            )
+            svg_parts.append(
+                f'<circle cx="{e.x:.1f}" cy="{e.y:.1f}" r="2.5" fill="#f87171" />'
+            )
+            svg_parts.append(
+                f'<text x="{tx:.1f}" y="{ty:.1f}" fill="#f87171" font-size="12" font-family="monospace" text-anchor="middle" font-weight="bold">{dim.text}</text>'
+            )
+
+        svg_parts.append("</svg>")
+        return "\n".join(svg_parts)

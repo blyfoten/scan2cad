@@ -1,0 +1,810 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Scan2CAD Studio - Scanned Floor Plan to DWG/DXF</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-dark: #0f172a;
+      --bg-card: #1e293b;
+      --bg-card-glass: rgba(30, 41, 59, 0.85);
+      --border-color: #334155;
+      --primary: #38bdf8;
+      --primary-hover: #0ea5e9;
+      --accent: #10b981;
+      --warning: #facc15;
+      --danger: #f87171;
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: var(--bg-dark);
+      color: var(--text-main);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Header */
+    header {
+      background: rgba(15, 23, 42, 0.95);
+      border-bottom: 1px solid var(--border-color);
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      backdrop-filter: blur(8px);
+      z-index: 100;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .logo-icon {
+      width: 34px;
+      height: 34px;
+      background: linear-gradient(135deg, #38bdf8, #6366f1);
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      font-weight: bold;
+      color: white;
+    }
+
+    .brand-title {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+    }
+
+    .brand-badge {
+      font-size: 11px;
+      background: rgba(56, 189, 248, 0.2);
+      color: var(--primary);
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-weight: 600;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .btn {
+      padding: 8px 16px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: all 0.2s ease;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      color: #0f172a;
+    }
+    .btn-primary:hover {
+      background: var(--primary-hover);
+    }
+
+    .btn-secondary {
+      background: var(--border-color);
+      color: var(--text-main);
+    }
+    .btn-secondary:hover {
+      background: #475569;
+    }
+
+    .btn-success {
+      background: var(--accent);
+      color: #0f172a;
+    }
+    .btn-success:hover {
+      background: #059669;
+    }
+
+    /* Main Container */
+    .app-body {
+      flex: 1;
+      display: flex;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Sidebar Controls */
+    aside.sidebar {
+      width: 360px;
+      background: var(--bg-card);
+      border-right: 1px solid var(--border-color);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      z-index: 50;
+    }
+
+    .sidebar-section {
+      padding: 18px;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .section-title {
+      font-size: 12px;
+      text-transform: uppercase;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      color: var(--text-muted);
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Drop Zone */
+    .upload-zone {
+      border: 2px dashed var(--border-color);
+      border-radius: 8px;
+      padding: 24px 16px;
+      text-align: center;
+      cursor: pointer;
+      background: rgba(15, 23, 42, 0.4);
+      transition: border-color 0.2s ease;
+    }
+    .upload-zone:hover, .upload-zone.dragover {
+      border-color: var(--primary);
+    }
+    .upload-zone input {
+      display: none;
+    }
+
+    /* Form Fields */
+    .form-group {
+      margin-bottom: 14px;
+    }
+    .form-group label {
+      display: block;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+    .form-control {
+      width: 100%;
+      padding: 8px 12px;
+      background: #0f172a;
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      color: var(--text-main);
+      font-size: 13px;
+    }
+    .form-control:focus {
+      outline: none;
+      border-color: var(--primary);
+    }
+
+    /* Stats Grid */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .stat-card {
+      background: #0f172a;
+      padding: 10px 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(255,255,255,0.05);
+    }
+    .stat-card .stat-val {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--primary);
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .stat-card .stat-lbl {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    /* Layer Switches */
+    .layer-toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 0;
+      font-size: 13px;
+    }
+    .layer-color {
+      width: 12px;
+      height: 12px;
+      border-radius: 3px;
+      display: inline-block;
+      margin-right: 8px;
+    }
+
+    /* Viewport */
+    main.viewport {
+      flex: 1;
+      position: relative;
+      background: #090d16;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      cursor: grab;
+    }
+    main.viewport:active {
+      cursor: grabbing;
+    }
+
+    .canvas-container {
+      position: absolute;
+      transform-origin: center center;
+      transition: transform 0.05s ease-out;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.8);
+      user-select: none;
+    }
+
+    .canvas-bg {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0.35;
+      pointer-events: none;
+    }
+
+    .svg-layer {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Viewport Floating Controls */
+    .viewport-controls {
+      position: absolute;
+      bottom: 20px;
+      right: 20px;
+      background: var(--bg-card-glass);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 6px;
+      display: flex;
+      gap: 6px;
+      z-index: 60;
+    }
+
+    .icon-btn {
+      width: 32px;
+      height: 32px;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .icon-btn:hover {
+      background: rgba(255,255,255,0.1);
+      border-color: var(--border-color);
+    }
+
+    /* Calibrate Banner */
+    .calib-banner {
+      position: absolute;
+      top: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(245, 158, 11, 0.95);
+      color: #0f172a;
+      padding: 8px 18px;
+      border-radius: 20px;
+      font-size: 13px;
+      font-weight: 600;
+      display: none;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.4);
+      z-index: 70;
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      background: rgba(0,0,0,0.7);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 200;
+    }
+    .modal {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      padding: 24px;
+      width: 400px;
+      box-shadow: 0 25px 50px rgba(0,0,0,0.6);
+    }
+
+    /* Loading overlay */
+    .loading-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: rgba(15, 23, 42, 0.85);
+      backdrop-filter: blur(6px);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      z-index: 150;
+    }
+    .spinner {
+      width: 48px;
+      height: 48px;
+      border: 4px solid var(--border-color);
+      border-top-color: var(--primary);
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Header -->
+  <header>
+    <div class="brand">
+      <div class="logo-icon">📐</div>
+      <div class="brand-title">Scan2CAD Studio</div>
+      <span class="brand-badge">AutoCAD DWG / DXF v1.0</span>
+    </div>
+
+    <div class="header-actions">
+      <a href="/benchmark" target="_blank" class="btn btn-secondary" style="text-decoration: none;">
+        📊 Benchmark
+      </a>
+      <button class="btn btn-secondary" id="btn-calibrate-mode" onclick="toggleCalibrationMode()">
+        🎯 2-Point Calibration
+      </button>
+      <button class="btn btn-secondary" onclick="downloadFile('png')">
+        🖼️ Export PNG
+      </button>
+      <button class="btn btn-secondary" onclick="downloadFile('jpg')">
+        📷 Export JPG
+      </button>
+      <button class="btn btn-secondary" onclick="downloadFile('comparison')">
+        🔍 Comparison
+      </button>
+      <button class="btn btn-primary" onclick="downloadFile('dxf')">
+        ⬇️ Export DXF
+      </button>
+      <button class="btn btn-success" onclick="downloadFile('dwg')">
+        💾 Export DWG
+      </button>
+    </div>
+  </header>
+
+  <!-- Calibrate Instructions Banner -->
+  <div class="calib-banner" id="calib-banner">
+    Click Point A (start of known wall/scale bar) on the drawing...
+  </div>
+
+  <!-- App Body -->
+  <div class="app-body">
+
+    <!-- Controls Sidebar -->
+    <aside class="sidebar">
+      
+      <!-- Upload Section -->
+      <div class="sidebar-section">
+        <div class="section-title">Blueprint Input</div>
+        <div class="upload-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
+          <input type="file" id="file-input" accept="image/*,application/pdf" onchange="handleFileSelect(event)">
+          <div style="font-size: 28px; margin-bottom: 8px;">📄</div>
+          <div style="font-weight: 600; font-size: 13px; margin-bottom: 4px;">Upload Scanned CAD Drawing</div>
+          <div style="font-size: 11px; color: var(--text-muted);">PNG, JPG, TIFF, or PDF Blueprint</div>
+        </div>
+      </div>
+
+      <!-- Detection Settings -->
+      <div class="sidebar-section">
+        <div class="section-title">Reconstruction Parameters</div>
+        <div class="form-group">
+          <label>Target Units</label>
+          <select id="param-unit" class="form-control">
+            <option value="m" selected>Meters (m)</option>
+            <option value="mm">Millimeters (mm)</option>
+            <option value="cm">Centimeters (cm)</option>
+            <option value="ft">Feet & Inches (ft)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Orthogonal Snapping (°)</label>
+          <input type="number" id="param-ortho" class="form-control" value="8.0" min="1" max="25" step="0.5">
+        </div>
+        <div class="form-group">
+          <label>Endpoint Snapping (px)</label>
+          <input type="number" id="param-snap" class="form-control" value="18.0" min="2" max="50" step="1">
+        </div>
+        <div class="form-group">
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input type="checkbox" id="param-deskew" checked> Auto De-skew Drawing
+          </label>
+        </div>
+        <button class="btn btn-secondary" style="width: 100%;" onclick="reprocessDrawing()">
+          🔄 Re-Analyze Floor Plan
+        </button>
+      </div>
+
+      <!-- Analysis Results & Metrics -->
+      <div class="sidebar-section">
+        <div class="section-title">Detected Plan Stats</div>
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-val" id="stat-scale">--</div>
+            <div class="stat-lbl">Scale (m/px)</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-val" id="stat-walls">0</div>
+            <div class="stat-lbl">Walls Detected</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-val" id="stat-rooms">0</div>
+            <div class="stat-lbl">Closed Rooms</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-val" id="stat-openings">0</div>
+            <div class="stat-lbl">Doors / Windows</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- CAD Layer Visibility -->
+      <div class="sidebar-section">
+        <div class="section-title">CAD Layers</div>
+        <div class="layer-toggle">
+          <div><span class="layer-color" style="background: #ffffff;"></span>Scanned Raster</div>
+          <input type="checkbox" id="layer-raster" checked onchange="toggleLayer('raster')">
+        </div>
+        <div class="layer-toggle">
+          <div><span class="layer-color" style="background: #06b6d4;"></span>WALLS_EXTERIOR</div>
+          <input type="checkbox" id="layer-ext-walls" checked onchange="toggleLayer('ext-walls')">
+        </div>
+        <div class="layer-toggle">
+          <div><span class="layer-color" style="background: #10b981;"></span>WALLS_INTERIOR</div>
+          <input type="checkbox" id="layer-int-walls" checked onchange="toggleLayer('int-walls')">
+        </div>
+        <div class="layer-toggle">
+          <div><span class="layer-color" style="background: #facc15;"></span>DOORS (Swings)</div>
+          <input type="checkbox" id="layer-doors" checked onchange="toggleLayer('doors')">
+        </div>
+        <div class="layer-toggle">
+          <div><span class="layer-color" style="background: #e879f9;"></span>WINDOWS</div>
+          <input type="checkbox" id="layer-windows" checked onchange="toggleLayer('windows')">
+        </div>
+        <div class="layer-toggle">
+          <div><span class="layer-color" style="background: #38bdf8;"></span>ROOMS & AREAS</div>
+          <input type="checkbox" id="layer-rooms" checked onchange="toggleLayer('rooms')">
+        </div>
+        <div class="layer-toggle">
+          <div><span class="layer-color" style="background: #f87171;"></span>DIMENSIONS (OCR)</div>
+          <input type="checkbox" id="layer-dims" checked onchange="toggleLayer('dims')">
+        </div>
+      </div>
+
+    </aside>
+
+    <!-- Main CAD Viewport -->
+    <main class="viewport" id="viewport" onmousedown="startPan(event)" onmousemove="doPan(event)" onmouseup="endPan()" onwheel="handleZoom(event)">
+      <div class="canvas-container" id="canvas-container">
+        <img id="bg-img" class="canvas-bg" alt="Raster Scan Overlay">
+        <div id="svg-host" class="svg-layer" onclick="handleCanvasClick(event)"></div>
+      </div>
+
+      <!-- Viewport Floating Controls -->
+      <div class="viewport-controls">
+        <button class="icon-btn" title="Zoom In" onclick="zoom(1.2)">➕</button>
+        <button class="icon-btn" title="Zoom Out" onclick="zoom(0.8)">➖</button>
+        <button class="icon-btn" title="Reset View" onclick="resetView()">🎯</button>
+      </div>
+
+      <!-- Loading Spinner -->
+      <div class="loading-overlay" id="loading-overlay">
+        <div class="spinner"></div>
+        <div style="font-weight: 600; font-size: 14px;" id="loading-msg">Analyzing CAD Floor Plan & Vectorizing...</div>
+      </div>
+    </main>
+
+  </div>
+
+  <!-- Calibration Input Modal -->
+  <div class="modal-backdrop" id="calib-modal">
+    <div class="modal">
+      <h3 style="margin-bottom: 12px; font-size: 16px;">Scale Calibration</h3>
+      <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 16px;">
+        Enter the real-world distance between the two selected points to calibrate the drawing scale.
+      </p>
+      <div class="form-group">
+        <label>Real Dimension</label>
+        <input type="number" id="calib-distance" class="form-control" placeholder="e.g. 4.50" step="0.01" value="4.00">
+      </div>
+      <div class="form-group">
+        <label>Unit</label>
+        <select id="calib-unit" class="form-control">
+          <option value="m" selected>Meters (m)</option>
+          <option value="mm">Millimeters (mm)</option>
+          <option value="cm">Centimeters (cm)</option>
+          <option value="ft">Feet (ft)</option>
+        </select>
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+        <button class="btn btn-secondary" onclick="cancelCalibration()">Cancel</button>
+        <button class="btn btn-primary" onclick="submitCalibration()">Apply Scale</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentSessionId = null;
+    let currentFile = null;
+    let zoomLevel = 1.0;
+    let panX = 0, panY = 0;
+    let isPanning = false;
+    let startMouseX = 0, startMouseY = 0;
+
+    // Calibration Mode State
+    let calibMode = false;
+    let calibPoints = [];
+
+    function updateTransform() {
+      const container = document.getElementById('canvas-container');
+      container.style.transform = `translate(${panX}px, ${panY}px) scale(${zoomLevel})`;
+    }
+
+    function zoom(factor) {
+      zoomLevel *= factor;
+      zoomLevel = Math.max(0.1, Math.min(zoomLevel, 10.0));
+      updateTransform();
+    }
+
+    function resetView() {
+      zoomLevel = 1.0;
+      panX = 0;
+      panY = 0;
+      updateTransform();
+    }
+
+    function startPan(e) {
+      if (calibMode) return;
+      isPanning = true;
+      startMouseX = e.clientX - panX;
+      startMouseY = e.clientY - panY;
+    }
+
+    function doPan(e) {
+      if (!isPanning) return;
+      panX = e.clientX - startMouseX;
+      panY = e.clientY - startMouseY;
+      updateTransform();
+    }
+
+    function endPan() {
+      isPanning = false;
+    }
+
+    function handleZoom(e) {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      zoom(factor);
+    }
+
+    // Drag and Drop
+    const dropZone = document.getElementById('drop-zone');
+    dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+    dropZone.addEventListener('dragleave', () => { dropZone.classList.remove('dragover'); });
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('dragover');
+      if (e.dataTransfer.files.length) {
+        uploadFile(e.dataTransfer.files[0]);
+      }
+    });
+
+    function handleFileSelect(e) {
+      if (e.target.files.length) {
+        uploadFile(e.target.files[0]);
+      }
+    }
+
+    async function uploadFile(file) {
+      currentFile = file;
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('deskew', document.getElementById('param-deskew').checked);
+      formData.append('unit', document.getElementById('param-unit').value);
+      formData.append('orthogonal_snap', document.getElementById('param-ortho').value);
+      formData.append('endpoint_snap', document.getElementById('param-snap').value);
+
+      showLoading(true, "Analyzing Scanned Floor Plan & Vectorizing...");
+
+      try {
+        const resp = await fetch('/api/process', { method: 'POST', body: formData });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || 'Reconstruction failed');
+
+        currentSessionId = data.session_id;
+        renderFloorPlan(data);
+      } catch (err) {
+        alert('Error: ' + err.message);
+      } finally {
+        showLoading(false);
+      }
+    }
+
+    async function reprocessDrawing() {
+      if (currentFile) {
+        uploadFile(currentFile);
+      }
+    }
+
+    function renderFloorPlan(res) {
+      const data = res.data;
+      document.getElementById('stat-scale').innerText = data.scale.units_per_pixel.toFixed(4);
+      document.getElementById('stat-walls').innerText = data.walls.length;
+      document.getElementById('stat-rooms').innerText = data.rooms.length;
+      document.getElementById('stat-openings').innerText = data.openings.length;
+
+      // Update background raster scan image
+      const bgImg = document.getElementById('bg-img');
+      if (res.original_image_base64) {
+        bgImg.src = res.original_image_base64;
+      }
+
+      // Update SVG markup
+      const svgHost = document.getElementById('svg-host');
+      svgHost.innerHTML = res.svg;
+
+      // Set container dimensions
+      const container = document.getElementById('canvas-container');
+      container.style.width = data.image_width + 'px';
+      container.style.height = data.image_height + 'px';
+
+      resetView();
+    }
+
+    function toggleLayer(layerName) {
+      if (layerName === 'raster') {
+        const bgImg = document.getElementById('bg-img');
+        bgImg.style.display = document.getElementById('layer-raster').checked ? 'block' : 'none';
+      }
+    }
+
+    // 2-Point Calibration Logic
+    function toggleCalibrationMode() {
+      calibMode = !calibMode;
+      calibPoints = [];
+      const banner = document.getElementById('calib-banner');
+      const btn = document.getElementById('btn-calibrate-mode');
+
+      if (calibMode) {
+        banner.style.display = 'block';
+        banner.innerText = 'Click Point A (start of known wall or dimension) on the drawing...';
+        btn.classList.remove('btn-secondary');
+        btn.classList.add('btn-primary');
+      } else {
+        banner.style.display = 'none';
+        btn.classList.remove('btn-primary');
+        btn.classList.add('btn-secondary');
+      }
+    }
+
+    function handleCanvasClick(e) {
+      if (!calibMode) return;
+
+      const rect = e.currentTarget.getBoundingClientRect();
+      const clickX = (e.clientX - rect.left) / zoomLevel;
+      const clickY = (e.clientY - rect.top) / zoomLevel;
+
+      calibPoints.push({ x: clickX, y: clickY });
+
+      const banner = document.getElementById('calib-banner');
+      if (calibPoints.length === 1) {
+        banner.innerText = 'Point A recorded! Now click Point B (end of wall)...';
+      } else if (calibPoints.length === 2) {
+        banner.style.display = 'none';
+        document.getElementById('calib-modal').style.display = 'flex';
+      }
+    }
+
+    function cancelCalibration() {
+      document.getElementById('calib-modal').style.display = 'none';
+      toggleCalibrationMode();
+    }
+
+    async function submitCalibration() {
+      const dist = parseFloat(document.getElementById('calib-distance').value);
+      const unit = document.getElementById('calib-unit').value;
+      if (isNaN(dist) || dist <= 0) {
+        alert('Please enter a valid distance.');
+        return;
+      }
+
+      document.getElementById('calib-modal').style.display = 'none';
+      toggleCalibrationMode();
+
+      if (!currentSessionId) return;
+
+      showLoading(true, "Recalibrating Floor Plan Scale & Dimensions...");
+
+      const formData = new FormData();
+      formData.append('session_id', currentSessionId);
+      formData.append('p1_x', calibPoints[0].x);
+      formData.append('p1_y', calibPoints[0].y);
+      formData.append('p2_x', calibPoints[1].x);
+      formData.append('p2_y', calibPoints[1].y);
+      formData.append('real_distance', dist);
+      formData.append('unit', unit);
+
+      try {
+        const resp = await fetch('/api/calibrate', { method: 'POST', body: formData });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || 'Calibration failed');
+        renderFloorPlan(data);
+      } catch (err) {
+        alert('Calibration error: ' + err.message);
+      } finally {
+        showLoading(false);
+      }
+    }
+
+    function downloadFile(fmt) {
+      if (!currentSessionId) {
+        alert('Please upload a scanned blueprint first.');
+        return;
+      }
+      window.location.href = `/api/download/${fmt}/${currentSessionId}`;
+    }
+
+    function showLoading(show, msg = "Processing...") {
+      const overlay = document.getElementById('loading-overlay');
+      document.getElementById('loading-msg').innerText = msg;
+      overlay.style.display = show ? 'flex' : 'none';
+    }
+  </script>
+</body>
+</html>

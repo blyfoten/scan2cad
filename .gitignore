@@ -1,0 +1,47 @@
+# --- Secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*.swp
+
+# --- Scan2CAD generated output ---
+# examples/ is a scratch area for pipeline output; only the source script and
+# the input/ground-truth corpora are tracked.
+examples/*
+!examples/demo_sample.py
+!examples/input/
+!examples/ground_truth/
+
+# Intermediate mask dumps written by ad-hoc debugging scripts
+debug_out/
+
+# Per-upload working dirs created by the FastAPI web studio
+scan2cad/ui/temp_sessions/
+
+# Stray CAD/render output at the repo root
+/*.dxf
+/*.dwg
+/*.svg
+/*.png
+/*.jpg
