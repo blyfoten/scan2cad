@@ -13,6 +13,7 @@ from scan2cad.models import FloorPlanData, ScaleInfo, UnitType
 from scan2cad.self_improvement.distortion_generator import SyntheticDistortionEngine, DistortionConfig
 from scan2cad.self_improvement.metrics import MetricEvaluator, EvaluationResult
 from scan2cad.self_improvement.reward_engine import RewardEngine
+from scan2cad.self_improvement.svg_render import render_svg
 
 
 class GroundTruthBenchmarker:
@@ -56,103 +57,63 @@ class GroundTruthBenchmarker:
         doc.saveas(output_dxf_path)
 
     def render_cad_to_image(self, dxf_path: str, img_width: int = 1600, img_height: int = 1200) -> np.ndarray:
-        """Renders DXF geometry to a clean high-resolution raster image."""
+        """Renders DXF geometry to a clean raster via ezdxf's own drawing frontend.
+
+        The previous implementation walked the modelspace by hand and drew only LINE and
+        LWPOLYLINE at a hardcoded 2-4 px width. Everything else in a real drawing -- ARC,
+        CIRCLE, POLYLINE, SPLINE, HATCH and above all INSERT block references, which is where
+        most architectural geometry lives -- was silently dropped, and true lineweights were
+        replaced by fat uniform strokes. ezdxf's frontend resolves blocks and linetypes properly.
+        """
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from ezdxf.addons.drawing import Frontend, RenderContext
+        from ezdxf.addons.drawing.config import ColorPolicy, Configuration
+        from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
+
         doc = ezdxf.readfile(dxf_path)
-        msp = doc.modelspace()
 
-        canvas = np.ones((img_height, img_width, 3), dtype=np.uint8) * 255
+        dpi = 100
+        fig = plt.figure(figsize=(img_width / dpi, img_height / dpi), dpi=dpi)
+        ax = fig.add_axes([0, 0, 1, 1])
+        ax.set_facecolor("#ffffff")
+        ax.set_aspect("equal")
+        ax.axis("off")
 
-        # Find bounding box of DXF entities
-        min_x, min_y, max_x, max_y = 1e9, 1e9, -1e9, -1e9
-        lines = []
-        for e in msp:
-            if e.dxftype() == "LINE":
-                p1, p2 = e.dxf.start, e.dxf.end
-                lines.append((p1.x, p1.y, p2.x, p2.y, e.dxf.layer))
-                min_x = min(min_x, p1.x, p2.x)
-                max_x = max(max_x, p1.x, p2.x)
-                min_y = min(min_y, p1.y, p2.y)
-                max_y = max(max_y, p1.y, p2.y)
-            elif e.dxftype() == "LWPOLYLINE":
-                pts = list(e.get_points(format="xy"))
-                for i in range(len(pts) - 1):
-                    p1, p2 = pts[i], pts[i + 1]
-                    lines.append((p1[0], p1[1], p2[0], p2[1], e.dxf.layer))
-                    min_x = min(min_x, p1[0], p2[0])
-                    max_x = max(max_x, p1[0], p2[0])
-                    min_y = min(min_y, p1[1], p2[1])
-                    max_y = max(max_y, p1[1], p2[1])
+        ctx = RenderContext(doc)
+        # ACI colour 7 means "black on light paper, white on a dark screen". The renderer
+        # assumes a dark screen by default, so on a white canvas every colour-7 entity -- which
+        # is most of an architectural drawing -- came out white and invisible. Force black ink.
+        ctx.current_layout_properties.set_colors(bg="#FFFFFF")
+        config = Configuration(color_policy=ColorPolicy.BLACK)
 
-        if max_x <= min_x or max_y <= min_y:
-            return canvas
+        try:
+            Frontend(ctx, MatplotlibBackend(ax), config=config).draw_layout(doc.modelspace(), finalize=True)
+            fig.canvas.draw()
+            buf = np.asarray(fig.canvas.buffer_rgba())[:, :, :3]
+            canvas = cv2.cvtColor(buf, cv2.COLOR_RGB2BGR).copy()
+        finally:
+            plt.close(fig)
 
-        # Transform to canvas coords with 10% margin
-        margin = 80
-        scale_x = (img_width - 2 * margin) / (max_x - min_x)
-        scale_y = (img_height - 2 * margin) / (max_y - min_y)
-        scale = min(scale_x, scale_y)
-
-        for x1, y1, x2, y2, layer in lines:
-            cx1 = int(margin + (x1 - min_x) * scale)
-            cy1 = int(img_height - margin - (y1 - min_y) * scale)
-            cx2 = int(margin + (x2 - min_x) * scale)
-            cy2 = int(img_height - margin - (y2 - min_y) * scale)
-            thick = 4 if "EXTR" in layer else 2
-            cv2.line(canvas, (cx1, cy1), (cx2, cy2), (20, 20, 20), thick)
-
+        if canvas.shape[0] != img_height or canvas.shape[1] != img_width:
+            canvas = cv2.resize(canvas, (img_width, img_height), interpolation=cv2.INTER_AREA)
         return canvas
 
-    def render_svg_to_image(self, svg_path: str, img_width: int = 1600, img_height: int = 1200) -> np.ndarray:
-        """Renders vector SVG ground truth to a clean raster image."""
-        import xml.etree.ElementTree as ET
-        import re
-
-        tree = ET.parse(svg_path)
-        root = tree.getroot()
-
-        vb = root.attrib.get("viewBox", "")
-        if vb:
-            parts = [float(p) for p in re.findall(r"[-+]?\d*\.\d+|\d+", vb)]
-            min_x, min_y, vb_w, vb_h = parts[0], parts[1], parts[2], parts[3]
-        else:
-            min_x, min_y = 0.0, 0.0
-            vb_w = float(root.attrib.get("width", "1600").replace("px", ""))
-            vb_h = float(root.attrib.get("height", "1200").replace("px", ""))
-
-        canvas = np.ones((img_height, img_width, 3), dtype=np.uint8) * 255
-        margin = 40
-        sx = (img_width - 2 * margin) / max(1.0, vb_w)
-        sy = (img_height - 2 * margin) / max(1.0, vb_h)
-        scale = min(sx, sy)
-
-        for elem in root.iter():
-            tag = elem.tag.split("}")[-1]
-            if tag == "path":
-                d = elem.attrib.get("d", "")
-                cmds = re.findall(r"([MLCZmlcz])([^MLCZmlcz]*)", d)
-                cur_x, cur_y = 0.0, 0.0
-                start_x, start_y = 0.0, 0.0
-                for cmd, args_str in cmds:
-                    args = [float(x) for x in re.findall(r"[-+]?\d*\.\d+|\d+", args_str)]
-                    if cmd in ("M", "m"):
-                        if len(args) >= 2:
-                            cur_x = args[0] if cmd == "M" else cur_x + args[0]
-                            cur_y = args[1] if cmd == "M" else cur_y + args[1]
-                            start_x, start_y = cur_x, cur_y
-                    elif cmd in ("L", "l"):
-                        for i in range(0, len(args) - 1, 2):
-                            nx = args[i] if cmd == "L" else cur_x + args[i]
-                            ny = args[i + 1] if cmd == "L" else cur_y + args[i + 1]
-                            p1 = (int(margin + (cur_x - min_x) * scale), int(margin + (cur_y - min_y) * scale))
-                            p2 = (int(margin + (nx - min_x) * scale), int(margin + (ny - min_y) * scale))
-                            cv2.line(canvas, p1, p2, (30, 30, 30), 2)
-                            cur_x, cur_y = nx, ny
-                    elif cmd in ("Z", "z"):
-                        p1 = (int(margin + (cur_x - min_x) * scale), int(margin + (cur_y - min_y) * scale))
-                        p2 = (int(margin + (start_x - min_x) * scale), int(margin + (start_y - min_y) * scale))
-                        cv2.line(canvas, p1, p2, (30, 30, 30), 2)
-                        cur_x, cur_y = start_x, start_y
-        return canvas
+    def render_svg_to_image(
+        self,
+        svg_path: str,
+        img_width: int = 1600,
+        img_height: int = 1200,
+        include_text: bool = False,
+    ) -> np.ndarray:
+        """Renders an SVG ground-truth drawing. See svg_render for why this is not inline."""
+        return render_svg(
+            svg_path,
+            img_width=img_width,
+            img_height=img_height,
+            include_text=include_text,
+        )
 
     def build_reference_mask(self, clean_render: np.ndarray) -> np.ndarray:
         """Binarizes a clean ground-truth CAD render into an authoritative wall mask."""
