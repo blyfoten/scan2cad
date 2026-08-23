@@ -161,12 +161,23 @@ class GroundTruthBenchmarker:
 
         # Discover all DXF and SVG files in gt_dir. DWG is not readable by ezdxf.
         all_files = sorted(os.listdir(self.gt_dir))
-        gt_files = [os.path.join(self.gt_dir, f) for f in all_files if f.endswith((".dxf", ".svg"))]
-        skipped_dwg = [f for f in all_files if f.lower().endswith(".dwg")]
+        dxf_stems = {os.path.splitext(f)[0] for f in all_files if f.lower().endswith(".dxf")}
+
+        gt_files = []
+        for f in all_files:
+            stem, ext = os.path.splitext(f)
+            if ext.lower() == ".dxf":
+                gt_files.append(os.path.join(self.gt_dir, f))
+            elif ext.lower() == ".svg" and stem not in dxf_stems:
+                # A DXF of the same drawing is the better reference: real CAD entities rather
+                # than an export that has already been flattened to paths.
+                gt_files.append(os.path.join(self.gt_dir, f))
+
+        skipped_dwg = [f for f in all_files
+                       if f.lower().endswith(".dwg") and os.path.splitext(f)[0] not in dxf_stems]
         if skipped_dwg:
             print(f"[GroundTruthBenchmarker] Skipping {len(skipped_dwg)} DWG file(s) -- ezdxf cannot read DWG. "
-                  f"Convert to DXF to include them: {', '.join(skipped_dwg[:3])}"
-                  + (" ..." if len(skipped_dwg) > 3 else ""))
+                  f"Convert with: python -m scan2cad.self_improvement.dwg_convert --dir {self.gt_dir}")
 
         eval_results: List[Dict[str, Any]] = []
 

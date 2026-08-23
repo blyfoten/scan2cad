@@ -135,11 +135,24 @@ real stroke widths) and in `render_cad_to_image` (ezdxf's drawing frontend, `Col
 on a white ground so ACI colour 7 is not invisible). Both replaced hand-rolled renderers that
 silently corrupted the reference — if you touch either, render a corpus file and look at it.
 
-Known limits of the ground-truth mode: `build_reference_mask` binarizes the whole render, so the
-reference includes dimension lines and hatching, not just walls, and reconstructed walls are drawn
-at full thickness against thin reference strokes — recall is more meaningful than precision. And
-the corpus consists of dense sheets (8–13% ink, long connected runs), so it cannot reproduce the
-sparse high-resolution hairline sheets (~1% ink) that exposed the binarization bug.
+`examples/ground_truth_dxf/` holds DXF conversions of the DWG corpus and is the better
+ground-truth directory: `--gt-dir examples/ground_truth_dxf`. ezdxf cannot read DWG at all;
+`python -m scan2cad.self_improvement.dwg_convert` drives ODA File Converter or LibreDWG's
+`dwg2dxf` if either is installed, and explains how to get one if not. When a directory holds both
+`x.dxf` and `x.svg`, the DXF wins — real CAD entities beat an export already flattened to paths.
+
+Known limits of the ground-truth mode, in the order they distort results:
+
+- **Two sheets in the corpus are MEP, not architectural.** `1st_floor_electrical` and
+  `1st_floor_lighting` contain circuits, fixtures and symbols, not walls. Scoring wall
+  reconstruction against them penalizes the pipeline for *correctly* not vectorizing lighting
+  symbols, and they drag the corpus mean down for the wrong reason (28.8 and 22.2 against 47–51
+  for the architectural sheets). Treat them as noise-rejection cases, not wall references.
+- `build_reference_mask` binarizes the whole render, so the reference includes dimension lines
+  and hatching, and reconstructed walls are drawn at full thickness against thin reference
+  strokes — recall is more meaningful than precision.
+- The corpus is dense sheets (8–13% ink, long connected runs), so it still cannot reproduce the
+  sparse high-resolution hairline sheets (~1% ink) that exposed the binarization bug.
 
 ## Conventions
 

@@ -123,3 +123,29 @@ def test_real_ground_truth_renders_connected_geometry():
     img = render_svg("examples/ground_truth/1st_floor_architectural.svg", 1200, 900)
     coverage = _ink(img) / float(img.shape[0] * img.shape[1])
     assert 0.01 < coverage < 0.5, f"implausible ink coverage {coverage:.3f}"
+
+
+def test_dwg_release_detection(tmp_path):
+    """The converter reports which DWG release each file claims, for triage."""
+    from scan2cad.self_improvement.dwg_convert import dwg_release
+
+    f = tmp_path / "sample.dwg"
+    f.write_bytes(b"AC1015" + b"\x00" * 32)
+    assert dwg_release(str(f)) == "R2000"
+
+    f2 = tmp_path / "future.dwg"
+    f2.write_bytes(b"AC9999" + b"\x00" * 32)
+    assert dwg_release(str(f2)) == "AC9999"  # unknown markers pass through
+
+
+def test_convert_directory_without_converter_is_not_fatal(tmp_path):
+    """With no converter installed the helper explains itself and returns cleanly."""
+    from scan2cad.self_improvement import dwg_convert
+
+    (tmp_path / "a.dwg").write_bytes(b"AC1015" + b"\x00" * 32)
+    original = dwg_convert.find_converter
+    dwg_convert.find_converter = lambda: (None, "test: none available")
+    try:
+        assert dwg_convert.convert_directory(str(tmp_path)) == []
+    finally:
+        dwg_convert.find_converter = original

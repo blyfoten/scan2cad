@@ -32,6 +32,7 @@ examples/*
 !examples/demo_sample.py
 !examples/input/
 !examples/ground_truth/
+!examples/ground_truth_dxf/
 
 # Intermediate mask dumps written by ad-hoc debugging scripts
 debug_out/
