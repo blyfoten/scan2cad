@@ -38,6 +38,7 @@ class BenchmarkRunner:
         use_ai_critic: bool = True,
         auto_tune: bool = False,
         eval_gt: bool = False,
+        use_ai_preprocess: bool = False,
     ):
         self.input_dir = os.path.abspath(input_dir)
         self.output_dir = os.path.abspath(output_dir)
@@ -45,6 +46,10 @@ class BenchmarkRunner:
         self.use_ai_critic = use_ai_critic
         self.auto_tune = auto_tune
         self.eval_gt = eval_gt
+        # AI preprocessing re-crops and re-rotates on every call, which moved sample scores by
+        # up to 24 points between two runs of identical code. Off by default so that a score
+        # difference means a code difference.
+        self.use_ai_preprocess = use_ai_preprocess
 
         self.evaluator = MetricEvaluator()
         self.diff_engine = VisualDiffEngine()
@@ -95,7 +100,7 @@ class BenchmarkRunner:
             endpoint_snap_dist_px=params.get("endpoint_snap_dist_px", 20.0),
             min_wall_len_px=params.get("min_wall_len_px", 25.0),
             collinear_gap_max_px=params.get("collinear_gap_max_px", 35.0),
-            use_ai=True,
+            use_ai=self.use_ai_preprocess,
         )
 
         results: List[Dict[str, Any]] = []
@@ -143,13 +148,17 @@ class BenchmarkRunner:
                 # 3. Multimodal SOTA AI Critic Evaluation
                 critique_data = {}
                 if self.use_ai_critic and self.critic.is_available():
-                    print(f"    -> Running SOTA AI Critic (Gemini 3.7 / GPT-5.6 Sol)...")
+                    print(f"    -> Running AI critic...")
                     critique_data = self.critic.critique(three_panel, eval_res)
                     if "recommended_parameter_tuning" in critique_data:
                         critic_suggestions.append(critique_data["recommended_parameter_tuning"])
 
                 elapsed = time.time() - t0
                 print(f"    [+] Score: {eval_res.overall_score:.1f}/100 | IoU: {eval_res.wall_iou:.2f} | Walls: {len(fp.walls)} | Doors: {len(fp.openings)} ({elapsed:.1f}s)")
+                if eval_res.degenerate_reference:
+                    print(f"    [!] PREPROCESSING FAILURE: geometry mask covers only "
+                          f"{100 * eval_res.reference_coverage:.3f}% of the sheet. The drawing was lost "
+                          f"before vectorization, so this score is not evidence of quality.")
 
                 results.append({
                     "image_name": img_name,
@@ -169,9 +178,17 @@ class BenchmarkRunner:
                 })
 
         mean_score = total_score / max(1, len(results))
+        failed = [r for r in results if "error" in r]
+        degenerate = [r for r in results if r.get("metrics", {}).get("degenerate_reference")]
         print(f"\n=======================================================")
         print(f"  BENCHMARK SUMMARY")
         print(f"  Mean Quality Score: {mean_score:.2f} / 100")
+        if failed:
+            print(f"  Errored samples: {len(failed)} ({', '.join(r['image_name'] for r in failed)})")
+        if degenerate:
+            print(f"  Preprocessing failures: {len(degenerate)} ({', '.join(r['image_name'] for r in degenerate)})")
+        if not self.use_ai_preprocess:
+            print(f"  Deterministic run (AI preprocessing off) -- scores comparable across runs.")
         print(f"=======================================================\n")
 
         report_data = {
@@ -196,7 +213,23 @@ class BenchmarkRunner:
         self.generate_html_report(report_data)
         self.generate_markdown_report(report_data)
 
-        # 4. Auto-Tuning Optimization Loop if requested
+        # 4. Ground-Truth Evaluation if requested
+        if self.eval_gt:
+            print("\n[+] Running Ground-Truth Distortion Evaluation...")
+            gt_report = self.gt_benchmarker.run_ground_truth_evaluation(reconstructor)
+            report_data["ground_truth"] = gt_report
+            if gt_report["results"]:
+                print(f"    Ground-truth samples: {len(gt_report['results'])} | "
+                      f"Mean composite reward: {gt_report['mean_reward']:.2f}/100")
+                for r in gt_report["results"]:
+                    m = r["metrics"]
+                    print(f"      - {r['ground_truth_name']}: score {m['overall_score']:.1f} | "
+                          f"IoU {m['wall_iou']:.3f} | recall {m['wall_recall']:.3f} | "
+                          f"walls {r['walls_detected']} | rooms {r['rooms_detected']}")
+            else:
+                print(f"    No renderable ground truth found in {self.gt_dir} (need .dxf or .svg).")
+
+        # 5. Auto-Tuning Optimization Loop if requested
         if self.auto_tune:
             print("\n[+] Initiating Self-Improvement Parameter Auto-Tuning...")
             self.execute_auto_tune(report_data)
@@ -507,9 +540,10 @@ def main():
     parser = argparse.ArgumentParser(description="Scan2CAD Self-Improvement & Benchmark Runner")
     parser.add_argument("--input-dir", default="examples/input", help="Directory containing sample blueprints")
     parser.add_argument("--output-dir", default="examples/benchmark_results", help="Directory to save benchmark reports")
-    parser.add_argument("--gt-dir", default="examples/ground_truth", help="Directory containing clean Ground Truth DXF/DWG CAD files")
-    parser.add_argument("--eval-gt", action="store_true", help="Synthetically distort and evaluate Ground Truth CAD drawings")
-    parser.add_argument("--no-ai", action="store_true", help="Disable SOTA AI Critic evaluation")
+    parser.add_argument("--gt-dir", default="examples/ground_truth", help="Directory of clean ground-truth CAD files (.dxf/.svg; DWG is not readable)")
+    parser.add_argument("--eval-gt", action="store_true", help="Distort ground-truth CAD and score against it -- the only mode with a real reference")
+    parser.add_argument("--no-ai", action="store_true", help="Disable the AI critic")
+    parser.add_argument("--ai-preprocess", action="store_true", help="Enable AI crop/rotate preprocessing (nondeterministic: makes runs non-comparable)")
     parser.add_argument("--auto-tune", action="store_true", help="Automatically search and commit optimal hyperparameters")
     args = parser.parse_args()
 
@@ -520,6 +554,7 @@ def main():
         use_ai_critic=not args.no_ai,
         auto_tune=args.auto_tune,
         eval_gt=args.eval_gt,
+        use_ai_preprocess=args.ai_preprocess,
     )
     runner.run_benchmark()
 

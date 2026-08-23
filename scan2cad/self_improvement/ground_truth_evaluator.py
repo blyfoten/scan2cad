@@ -154,51 +154,109 @@ class GroundTruthBenchmarker:
                         cur_x, cur_y = start_x, start_y
         return canvas
 
+    def build_reference_mask(self, clean_render: np.ndarray) -> np.ndarray:
+        """Binarizes a clean ground-truth CAD render into an authoritative wall mask."""
+        gray = cv2.cvtColor(clean_render, cv2.COLOR_BGR2GRAY) if clean_render.ndim == 3 else clean_render
+        _, mask = cv2.threshold(gray, 200, 255, cv2.THRESH_BINARY_INV)
+        return mask
+
+    def _match_deskew(self, mask: np.ndarray, skew_angle: float) -> np.ndarray:
+        """Applies the pipeline's own deskew rotation to a mask, including canvas expansion.
+
+        Mirrors ImagePreprocessor.rotate_image, but fills the border with 0 instead of paper
+        white -- outside the rotated sheet there is no wall to find.
+        """
+        if abs(skew_angle) < 0.1:
+            return mask
+
+        h, w = mask.shape[:2]
+        center = (w / 2.0, h / 2.0)
+        M = cv2.getRotationMatrix2D(center, -skew_angle, 1.0)
+        cos, sin = np.abs(M[0, 0]), np.abs(M[0, 1])
+        new_w = int((h * sin) + (w * cos))
+        new_h = int((h * cos) + (w * sin))
+        M[0, 2] += (new_w / 2.0) - center[0]
+        M[1, 2] += (new_h / 2.0) - center[1]
+
+        return cv2.warpAffine(
+            mask, M, (new_w, new_h),
+            flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
+        )
+
     def run_ground_truth_evaluation(
         self,
         reconstructor: FloorPlanReconstructor,
     ) -> Dict[str, Any]:
-        """Runs the distortion pipeline on ground truth CADs and evaluates reconstruction."""
+        """Runs the distortion pipeline on ground truth CADs and evaluates reconstruction.
+
+        Unlike the sample benchmark, this scores against the ground-truth geometry itself,
+        warped into the reconstruction's coordinate frame. The reference therefore survives
+        a preprocessing failure, so losing the drawing costs points instead of earning them.
+        """
         # Ensure at least one ground truth exists
         sample_gt_dxf = os.path.join(self.gt_dir, "sample_villa_gt.dxf")
         if not os.path.exists(sample_gt_dxf) and not any(f.endswith((".dxf", ".svg")) for f in os.listdir(self.gt_dir)):
             self.generate_synthetic_ground_truth_cad(sample_gt_dxf)
 
-        # Discover all DXF and SVG files in gt_dir
-        gt_files = [
-            os.path.join(self.gt_dir, f)
-            for f in os.listdir(self.gt_dir)
-            if f.endswith((".dxf", ".svg"))
-        ]
+        # Discover all DXF and SVG files in gt_dir. DWG is not readable by ezdxf.
+        all_files = sorted(os.listdir(self.gt_dir))
+        gt_files = [os.path.join(self.gt_dir, f) for f in all_files if f.endswith((".dxf", ".svg"))]
+        skipped_dwg = [f for f in all_files if f.lower().endswith(".dwg")]
+        if skipped_dwg:
+            print(f"[GroundTruthBenchmarker] Skipping {len(skipped_dwg)} DWG file(s) -- ezdxf cannot read DWG. "
+                  f"Convert to DXF to include them: {', '.join(skipped_dwg[:3])}"
+                  + (" ..." if len(skipped_dwg) > 3 else ""))
+
         eval_results: List[Dict[str, Any]] = []
 
         for gt_path in gt_files:
             base = os.path.splitext(os.path.basename(gt_path))[0]
-            if gt_path.endswith(".svg"):
-                clean_render = self.render_svg_to_image(gt_path)
-            else:
-                clean_render = self.render_cad_to_image(gt_path)
+            try:
+                if gt_path.endswith(".svg"):
+                    clean_render = self.render_svg_to_image(gt_path)
+                else:
+                    clean_render = self.render_cad_to_image(gt_path)
+            except Exception as e:
+                print(f"[GroundTruthBenchmarker] Could not render {base}: {e}")
+                continue
+
+            # Authoritative wall geometry, before any degradation
+            gt_mask = self.build_reference_mask(clean_render)
 
             # Apply realistic optical distortions
             distorted_img, dist_meta = self.distortion_engine.apply_all_distortions(clean_render, seed=42)
             dist_path = os.path.join(self.output_dir, f"{base}_distorted.jpg")
             cv2.imwrite(dist_path, distorted_img)
 
+            # Replay the geometry-moving distortions onto the reference so it stays aligned
+            reference_mask = self.distortion_engine.warp_mask_like(gt_mask, dist_meta.get("geometry", {}))
+
             # Reconstruct with Scan2CAD pipeline
             t0 = time.time()
             fp, debug = reconstructor.reconstruct(distorted_img)
             elapsed = time.time() - t0
 
+            # The pipeline deskews before vectorizing; move the reference into that same frame
+            reference_mask = self._match_deskew(reference_mask, debug["preprocessed"]["skew_angle"])
+            prep_shape = debug["preprocessed"]["geometry_mask"].shape[:2]
+            if reference_mask.shape[:2] != prep_shape:
+                reference_mask = cv2.resize(
+                    reference_mask, (prep_shape[1], prep_shape[0]), interpolation=cv2.INTER_NEAREST
+                )
+            ref_path = os.path.join(self.output_dir, f"{base}_reference.png")
+            cv2.imwrite(ref_path, reference_mask)
+
             # Render reconstructed CAD
             render_bgr = reconstructor.exporter.render_to_image(fp, width=clean_render.shape[1], height=clean_render.shape[0])
 
-            # Quantitative evaluation & Reward Computation
+            # Quantitative evaluation & Reward Computation -- against ground truth, not self
             eval_res = self.evaluator.evaluate(
                 image_name=f"{base}_distorted",
                 original_bgr=distorted_img,
                 binary_mask=debug["preprocessed"]["binary"],
                 geometry_mask=debug["preprocessed"]["geometry_mask"],
                 floor_plan=fp,
+                reference_mask=reference_mask,
             )
 
             reward_data = self.reward_engine.compute_composite_reward(
@@ -211,6 +269,7 @@ class GroundTruthBenchmarker:
             eval_results.append({
                 "ground_truth_name": base,
                 "distorted_image": dist_path,
+                "reference_mask_image": ref_path,
                 "distortion_metadata": dist_meta,
                 "elapsed_sec": round(elapsed, 2),
                 "walls_detected": len(fp.walls),

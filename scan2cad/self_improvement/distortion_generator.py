@@ -54,22 +54,30 @@ class SyntheticDistortionEngine:
         h, w = img.shape[:2]
 
         applied_meta: Dict[str, Any] = {}
+        # Records the geometry-moving transforms so the same warp can be replayed onto a
+        # ground-truth mask, keeping reference and reconstruction in one coordinate frame.
+        geometry: Dict[str, Any] = {"size": [int(w), int(h)]}
 
         # 1. Perspective and Skew Homography Warp (Phone photo at an angle)
         if self.config.perspective_jitter > 0:
             img, homography = self._apply_perspective_warp(img)
             applied_meta["perspective_applied"] = True
+            geometry["homography"] = homography.tolist()
 
         # 2. Slight Optical Rotation
         rot_deg = random.uniform(*self.config.rotation_deg_range)
         if abs(rot_deg) > 0.1:
             img = self._apply_rotation(img, rot_deg)
             applied_meta["rotation_deg"] = round(rot_deg, 2)
+            geometry["rotation_deg"] = float(rot_deg)
 
         # 3. Radial Lens Distortion (Barrel/Pincushion)
         if abs(self.config.lens_distortion_k1) > 0.001:
             img = self._apply_lens_distortion(img, self.config.lens_distortion_k1)
             applied_meta["lens_distortion_k1"] = self.config.lens_distortion_k1
+            geometry["lens_distortion_k1"] = float(self.config.lens_distortion_k1)
+
+        applied_meta["geometry"] = geometry
 
         # 4. Illumination Gradients & Lens Flare / Flash Hotspot
         if self.config.lens_flare or self.config.vignetting:
@@ -89,6 +97,38 @@ class SyntheticDistortionEngine:
         applied_meta["jpeg_quality"] = quality
 
         return img, applied_meta
+
+    def warp_mask_like(self, mask: np.ndarray, geometry: Dict[str, Any]) -> np.ndarray:
+        """Replays the geometry-moving half of a distortion run onto a binary mask.
+
+        Photometric effects (flare, noise, JPEG) are skipped because they do not move pixels.
+        Borders fill with 0 rather than paper white: outside the warped sheet there is no wall.
+        """
+        out = mask.copy()
+        h, w = out.shape[:2]
+
+        homography = geometry.get("homography")
+        if homography is not None:
+            out = cv2.warpPerspective(
+                out, np.array(homography, dtype=np.float64), (w, h),
+                flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
+            )
+
+        rot_deg = geometry.get("rotation_deg")
+        if rot_deg is not None:
+            M = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), rot_deg, 1.0)
+            out = cv2.warpAffine(
+                out, M, (w, h),
+                flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0,
+            )
+
+        k1 = geometry.get("lens_distortion_k1")
+        if k1 is not None:
+            camera_matrix = np.array([[w, 0, w / 2.0], [0, h, h / 2.0], [0, 0, 1.0]], dtype=np.float32)
+            dist_coeffs = np.array([k1, k1 * 0.2, 0, 0, 0], dtype=np.float32)
+            out = cv2.undistort(out, camera_matrix, dist_coeffs)
+
+        return (out > 127).astype(np.uint8) * 255
 
     def _apply_perspective_warp(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Applies realistic 3D perspective tilt to simulate a photo taken by a smartphone."""
