@@ -144,3 +144,24 @@ def test_false_doors_and_open_rooms_cost_points():
     )
 
     assert _evaluate(spammed, reference).overall_score < _evaluate(clean, reference).overall_score
+
+
+def test_console_output_is_encodable_on_a_legacy_windows_console():
+    """No print may contain characters a cp1252 console cannot render.
+
+    A single emoji in the auto-tune success message raised UnicodeEncodeError mid-sweep and
+    discarded ~30 minutes of compute, including the improvement it had just found.
+    """
+    import pathlib
+
+    offenders = []
+    for path in sorted(pathlib.Path("scan2cad").rglob("*.py")):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if "print(" not in line:
+                continue
+            try:
+                line.encode("cp1252")
+            except UnicodeEncodeError:
+                offenders.append(f"{path}:{lineno}")
+
+    assert not offenders, "print statements unrenderable on a cp1252 console: " + ", ".join(offenders)

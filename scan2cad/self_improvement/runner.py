@@ -244,30 +244,68 @@ class BenchmarkRunner:
         best_score = baseline_score
         best_params = baseline_report["parameters"]
 
+        # A sweep is tens of minutes of compute. Record every candidate as it completes and
+        # survive a failing one, so a single error cannot discard the whole run -- which is
+        # exactly what a UnicodeEncodeError in this loop's success message used to do.
+        sweep_path = os.path.join(self.output_dir, "auto_tune_sweep.json")
+        sweep: Dict[str, Any] = {
+            "baseline_score": round(baseline_score, 2),
+            "baseline_parameters": baseline_report["parameters"],
+            "candidates": [],
+        }
+
+        def record() -> None:
+            sweep["best_score"] = round(best_score, 2)
+            sweep["best_parameters"] = best_params
+            try:
+                with open(sweep_path, "w", encoding="utf-8") as fh:
+                    json.dump(sweep, fh, indent=2)
+            except OSError as e:
+                print(f"    [-] Could not write sweep log: {e}")
+
+        record()
+
         for idx, cand in enumerate(candidates):
             if cand == baseline_report["parameters"]:
                 continue
             print(f"\n[*] Evaluating Candidate #{idx + 1}/{len(candidates)}: {cand}")
-            # Re-run benchmark with candidate
-            temp_runner = BenchmarkRunner(
-                input_dir=self.input_dir,
-                output_dir=os.path.join(self.output_dir, f"tune_cand_{idx + 1}"),
-                use_ai_critic=False,
-                auto_tune=False,
-            )
-            cand_report = temp_runner.run_benchmark(parameters=cand)
-            cand_score = cand_report["mean_score"]
+            try:
+                temp_runner = BenchmarkRunner(
+                    input_dir=self.input_dir,
+                    output_dir=os.path.join(self.output_dir, f"tune_cand_{idx + 1}"),
+                    use_ai_critic=False,
+                    auto_tune=False,
+                    use_ai_preprocess=self.use_ai_preprocess,
+                )
+                cand_report = temp_runner.run_benchmark(parameters=cand)
+                cand_score = cand_report["mean_score"]
+            except Exception as e:
+                print(f"    [-] Candidate #{idx + 1} failed: {type(e).__name__}: {e}")
+                sweep["candidates"].append({"index": idx + 1, "parameters": cand, "error": str(e)})
+                record()
+                continue
+
+            sweep["candidates"].append({
+                "index": idx + 1,
+                "parameters": cand,
+                "mean_score": round(cand_score, 2),
+            })
 
             if cand_score > best_score:
-                print(f"    [🔥 IMPROVEMENT FOUND!] Score increased from {best_score:.2f} -> {cand_score:.2f}")
+                print(f"    [IMPROVEMENT FOUND] Score increased from {best_score:.2f} -> {cand_score:.2f}")
                 best_score = cand_score
                 best_params = cand
+            record()
 
+        print(f"\n[+] Sweep log: {sweep_path}")
         if best_score > baseline_score:
             save_config(best_params, best_score)
-            print(f"\n[+] Successfully saved upgraded configuration (Score: {best_score:.2f}) to config.json!")
+            print(f"[+] Saved upgraded configuration (Score: {best_score:.2f}) to config.json")
+            for k in sorted(best_params):
+                if baseline_report["parameters"].get(k) != best_params[k]:
+                    print(f"      {k}: {baseline_report['parameters'].get(k)} -> {best_params[k]}")
         else:
-            print(f"\n[+] Baseline parameters remain optimal (Score: {baseline_score:.2f}).")
+            print(f"[+] Baseline parameters remain optimal (Score: {baseline_score:.2f}).")
 
     def generate_html_report(self, report_data: Dict[str, Any]) -> str:
         """Generates a rich, interactive HTML visual benchmark report."""
