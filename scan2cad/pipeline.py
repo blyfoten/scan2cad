@@ -157,8 +157,11 @@ class FloorPlanReconstructor:
         rooms = sdf_res["rooms"]
 
         # Windows and Openings
-        windows = self.detector.detect_windows(prep["binary"], det.get("wall_mask", prep["geometry_mask"]), walls)
-        all_openings = det.get("doors", []) + windows
+        doors = det.get("doors", [])
+        windows = self.detector.detect_windows(
+            prep["binary"], det.get("wall_mask", prep["geometry_mask"]), walls, doors=doors
+        )
+        all_openings = doors + windows
 
         # Classify into CAD layers (Exterior vs Interior walls)
         layer_meta = self.semantic_layerizer.classify_and_layerize(

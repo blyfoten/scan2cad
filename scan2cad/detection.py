@@ -178,6 +178,71 @@ class FeatureDetector:
         return (cx, cy, r, np.abs(d_all - r) <= 0.20 * r)
 
     @staticmethod
+    def _fit_circle_ransac(
+        pts: np.ndarray,
+        tolerance_px: float = 2.0,
+        min_radius: float = 8.0,
+        max_radius: float = 1e6,
+        iterations: int = 200,
+        seed: int = 0,
+    ) -> Optional[Tuple[float, float, float, np.ndarray]]:
+        """RANSAC circle fit: returns (cx, cy, radius, inlier_mask).
+
+        A door symbol is an arc joined end to end with its straight leaf, and an endpoint join
+        is not a skeleton junction, so both stay in one branch. Least squares averages through
+        the leaf and converges on a wrong circle -- measured radius 24.8 for a true radius of 50.
+        Sampling triples and scoring inliers finds the arc and ignores the leaf.
+
+        The tolerance is absolute, in pixels. A tolerance proportional to the radius rewards
+        enormous circles, which approximate any point set as a near-straight line: with a 12%
+        band the winning fit here was radius 564 with all 119 branch points as inliers.
+        Bounding the radius while sampling matters for the same reason.
+        """
+        pts = np.asarray(pts, dtype=np.float64)
+        n = len(pts)
+        if n < 12:
+            return None
+
+        rng = np.random.default_rng(seed)
+        best_inliers: Optional[np.ndarray] = None
+        best_count = 0
+
+        for _ in range(iterations):
+            idx = rng.choice(n, size=3, replace=False)
+            (x1, y1), (x2, y2), (x3, y3) = pts[idx]
+
+            # Circumcircle of the sampled triple.
+            d = 2.0 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+            if abs(d) < 1e-6:
+                continue  # collinear
+            s1, s2, s3 = x1 * x1 + y1 * y1, x2 * x2 + y2 * y2, x3 * x3 + y3 * y3
+            cx = (s1 * (y2 - y3) + s2 * (y3 - y1) + s3 * (y1 - y2)) / d
+            cy = (s1 * (x3 - x2) + s2 * (x1 - x3) + s3 * (x2 - x1)) / d
+            r = math.hypot(x1 - cx, y1 - cy)
+            if not (min_radius <= r <= max_radius):
+                continue
+
+            residual = np.abs(np.hypot(pts[:, 0] - cx, pts[:, 1] - cy) - r)
+            inliers = residual <= tolerance_px
+            count = int(inliers.sum())
+            if count > best_count:
+                best_count = count
+                best_inliers = inliers
+
+        if best_inliers is None or best_count < 10:
+            return None
+
+        # Refine on the consensus set only.
+        refined = FeatureDetector._fit_circle(pts[best_inliers], refine_iterations=2)
+        if refined is None:
+            return None
+        cx, cy, r, _ = refined
+        if not (min_radius <= r <= max_radius):
+            return None
+        residual = np.abs(np.hypot(pts[:, 0] - cx, pts[:, 1] - cy) - r)
+        return (cx, cy, r, residual <= tolerance_px)
+
+    @staticmethod
     def _angular_span(angles_deg: np.ndarray) -> Tuple[float, float, float]:
         """Returns (span, start, end) of a set of angles, in degrees, wrap-safe.
 
@@ -226,14 +291,18 @@ class FeatureDetector:
         h_img, w_img = original_binary.shape[:2]
         thickness = wall_thickness_px if (wall_thickness_px and wall_thickness_px > 1.0) else 4.0
 
-        # 1. Thin strokes only. A swing arc is drawn thin; walls are not.
+        # 1. Skeletonize first, then filter by stroke width. On the skeleton the distance value
+        #    IS the stroke half-width, so thin annotation curves separate cleanly from walls.
+        #    Thresholding the raw distance instead keeps the edges of thick strokes (every wall
+        #    contributes a rim of low-distance pixels), and subtracting the wall mask overshoots
+        #    the other way: its morphological bridging swallows the swing arc drawn beside a wall.
         dist = cv2.distanceTransform(original_binary, cv2.DIST_L2, 5)
-        thin = ((dist > 0) & (dist <= max(2.0, thickness * 0.8))).astype(np.uint8)
-        if thin.sum() == 0:
+        full_skeleton = skeletonize(original_binary > 0)
+        skel = (full_skeleton & (dist <= max(1.5, thickness * 0.45))).astype(np.uint8)
+        if skel.sum() == 0:
             return []
 
-        # 2. Skeletonize and cut at junctions so each branch is a single simple curve.
-        skel = skeletonize(thin > 0).astype(np.uint8)
+        # 2. Cut at junctions so each branch is a single simple curve.
         neighbour_kernel = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], np.uint8)
         neighbours = cv2.filter2D(skel, -1, neighbour_kernel, borderType=cv2.BORDER_CONSTANT)
         branches = skel.copy()
@@ -267,14 +336,21 @@ class FeatureDetector:
             if eigenvalues[1] <= 0 or eigenvalues[0] / eigenvalues[1] < 0.015:
                 continue
 
-            fit = self._fit_circle(pts)
+            fit = self._fit_circle_ransac(
+                pts,
+                tolerance_px=max(1.5, thickness * 0.5),
+                min_radius=min_radius,
+                max_radius=max_radius,
+                seed=i,
+            )
             if fit is None:
                 continue
             cx, cy, radius, inliers = fit
-
-            if not (min_radius <= radius <= max_radius):
-                continue
-            if inliers.mean() < 0.85:  # the branch really is a circular arc
+            # A door symbol is arc plus leaf, joined end to end, and an endpoint join is not a
+            # junction so the two stay in one branch. Judge the arc on its own inliers, but
+            # require enough of them that a stray curve cannot pass as a swing.
+            arc_px = int(inliers.sum())
+            if inliers.mean() < 0.55 or arc_px < max(10, int(1.2 * radius)):
                 continue
 
             angles = np.degrees(np.arctan2(pts[inliers, 1] - cy, pts[inliers, 0] - cx))
@@ -329,53 +405,86 @@ class FeatureDetector:
         return kept
 
     def detect_windows(
-        self, original_binary: np.ndarray, wall_mask: np.ndarray, walls: List[Wall]
+        self,
+        original_binary: np.ndarray,
+        wall_mask: np.ndarray,
+        walls: List[Wall],
+        doors: Optional[List[Opening]] = None,
     ) -> List[Opening]:
-        """Detects window openings along walls (multi-line parallel patterns in wall gaps)."""
+        """Detects window openings: gaps in a wall that are glazed rather than empty.
+
+        Previously any gap in the wall mask between 20 and 150 px became a window, with no test
+        that it was one -- the code built a "glass line" without ever looking for glazing. Every
+        doorway, every junction artefact and every ragged wall end therefore exported as a
+        window: 196 of them on one house plan.
+
+        A window in plan is drawn as lines spanning the opening; a doorway is empty. Measuring
+        the ink inside the gap separates them, and gap length scales with wall thickness so the
+        test does not change meaning with scan resolution.
+        """
         windows: List[Opening] = []
         win_id = 1
+        h_img, w_img = original_binary.shape[:2]
+
+        door_points = [d.center for d in (doors or [])]
 
         for wall in walls:
             seg = wall.centerline
-            if seg.length < 40.0:
+            thickness = max(3.0, wall.thickness_px)
+            if seg.length < max(40.0, 6.0 * thickness):
                 continue
 
-            # Sample points along the wall
-            num_samples = int(seg.length / 5.0)
+            # A window is roughly 0.6-2.5 m against a 0.1-0.25 m wall.
+            min_gap = max(12.0, 3.0 * thickness)
+            max_gap = min(0.6 * seg.length, 26.0 * thickness)
+            if max_gap <= min_gap:
+                continue
+
+            step = max(2.0, thickness * 0.5)
+            num_samples = int(seg.length / step)
             u = seg.unit_vector
-            n = seg.normal_vector
 
             gaps = []
             in_gap = False
             gap_start = 0.0
 
-            for s in range(num_samples):
-                t = s * 5.0
+            for s_idx in range(num_samples):
+                t = s_idx * step
                 pt = Point2D(seg.start.x + u.x * t, seg.start.y + u.y * t)
                 ix, iy = int(round(pt.x)), int(round(pt.y))
+                if not (0 <= iy < h_img and 0 <= ix < w_img):
+                    continue
 
-                if 0 <= iy < wall_mask.shape[0] and 0 <= ix < wall_mask.shape[1]:
-                    is_solid = (wall_mask[iy, ix] > 0)
-                    if not is_solid and not in_gap:
-                        in_gap = True
-                        gap_start = t
-                    elif is_solid and in_gap:
-                        in_gap = False
-                        gap_len = t - gap_start
-                        if 20.0 <= gap_len <= 150.0:
-                            gaps.append((gap_start, t, gap_len))
+                is_solid = wall_mask[iy, ix] > 0
+                if not is_solid and not in_gap:
+                    in_gap = True
+                    gap_start = t
+                elif is_solid and in_gap:
+                    in_gap = False
+                    gap_len = t - gap_start
+                    if min_gap <= gap_len <= max_gap:
+                        gaps.append((gap_start, t, gap_len))
 
             for g_start, g_end, g_len in gaps:
                 mid_t = (g_start + g_end) / 2.0
                 win_center = Point2D(seg.start.x + u.x * mid_t, seg.start.y + u.y * mid_t)
-                
-                # Check for parallel thin glass lines in the gap
-                p_left = Point2D(win_center.x + u.x * (g_len / 2.0), win_center.y + u.y * (g_len / 2.0))
-                p_right = Point2D(win_center.x - u.x * (g_len / 2.0), win_center.y - u.y * (g_len / 2.0))
 
-                glass_line = LineSegment(p_left, p_right)
+                # A doorway is an empty gap; a window carries glazing lines across it.
+                if self._gap_ink_ratio(original_binary, win_center, u, g_len, thickness) < 0.12:
+                    continue
 
-                window = Opening(
+                # Do not export a window where a door swing was already found.
+                if any(math.hypot(win_center.x - d.x, win_center.y - d.y) < max(g_len, 2.0 * thickness)
+                       for d in door_points):
+                    continue
+
+                half = g_len / 2.0
+                glass_line = LineSegment(
+                    Point2D(win_center.x + u.x * half, win_center.y + u.y * half),
+                    Point2D(win_center.x - u.x * half, win_center.y - u.y * half),
+                )
+
+                windows.append(Opening(
                     id=f"WIN_{win_id:03d}",
                     opening_type=OpeningType.WINDOW,
                     center=win_center,
@@ -384,11 +493,40 @@ class FeatureDetector:
                     angle=seg.angle,
                     glass_lines=[glass_line],
                     host_wall_id=wall.id,
-                )
-                windows.append(window)
+                ))
                 win_id += 1
 
         return windows
+
+    @staticmethod
+    def _gap_ink_ratio(
+        binary: np.ndarray,
+        center: Point2D,
+        direction: Point2D,
+        length: float,
+        thickness: float,
+    ) -> float:
+        """Fraction of the opening that is drawn on. Glazing lines score high, a doorway low."""
+        h_img, w_img = binary.shape[:2]
+        normal = Point2D(-direction.y, direction.x)
+        half_len = length / 2.0
+        half_band = max(2.0, thickness * 0.6)
+
+        samples = 0
+        ink = 0
+        steps_along = max(4, int(length))
+        steps_across = max(3, int(half_band * 2))
+        for i in range(steps_along):
+            t = -half_len + (i + 0.5) * (length / steps_along)
+            for j in range(steps_across):
+                d = -half_band + (j + 0.5) * (2 * half_band / steps_across)
+                x = int(round(center.x + direction.x * t + normal.x * d))
+                y = int(round(center.y + direction.y * t + normal.y * d))
+                if 0 <= y < h_img and 0 <= x < w_img:
+                    samples += 1
+                    if binary[y, x] > 0:
+                        ink += 1
+        return (ink / samples) if samples else 0.0
 
     def detect_all(
         self,
