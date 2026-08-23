@@ -1,0 +1,145 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Commands
+
+All commands assume the repo root as cwd. There is no packaging config (no `pyproject.toml` /
+`setup.py`), so the `scan2cad` package is importable only via the cwd — always use `python -m pytest`,
+never bare `pytest`.
+
+```bash
+python -m pytest tests/ -q                       # full suite (~30s, 15 tests, all passing)
+python -m pytest tests/test_pipeline.py -v       # one file
+python -m pytest tests/test_pipeline.py::test_full_reconstruction_pipeline -v   # one test
+
+python -m scan2cad.cli -i blueprint.png -o out.dwg --unit m          # CLI conversion
+python -m scan2cad.cli -i in.png -o out.dwg --calib "150,680,850,680,7.00" --svg-preview p.svg
+python -m scan2cad.ui.app                                            # web studio on 127.0.0.1:8000
+python examples/demo_sample.py                                       # synthesize a plan + reconstruct it
+
+python -m scan2cad.self_improvement.runner --no-ai       # benchmark examples/input/ (~15s/image)
+python -m scan2cad.self_improvement.runner               # + AI critic (~50-90s/image, billed API calls)
+python -m scan2cad.self_improvement.runner --auto-tune   # + hyperparameter search, writes scan2cad/config.json
+```
+
+`--eval-gt` is parsed and stored as `self.eval_gt` but never read — the flag does nothing.
+
+There is no linter or formatter configured, and the working tree is not a git repository.
+
+## Architecture
+
+The core is a single linear pipeline, `FloorPlanReconstructor` in `scan2cad/pipeline.py`. Reading
+that one file end-to-end explains most of the system; every other module is a stage it calls.
+
+Raster in → dataclasses in `scan2cad/models.py` (`FloorPlanData` holding `Wall` / `Opening` / `Room`
+/ `DimensionAnnotation` plus a `ScaleInfo`) → DXF out. `FloorPlanData` is the single currency passed
+between stages; anything new the pipeline learns belongs on it or in its `metadata` dict.
+
+Stage order in `reconstruct()`:
+
+1. **`preprocess.ImagePreprocessor`** — loads path/bytes/file-object/ndarray (PDF via pdf2image),
+   deskews with a Hough/Radon estimate, binarizes, then splits `binary` into a `geometry_mask`
+   (thick strokes = walls) and a `text_mask` (thin strokes = annotations, dimension witness lines).
+   That geometry/text split is what makes the later stages tractable — most downstream code takes
+   one mask or the other, not the raw image.
+2. **`ai_analyzer.AIAnalyzer`** (optional) — one multimodal call returning rotation, a normalized
+   crop box, sheet scale, and room names. Applied *before* geometric preprocessing, so rotation and
+   crop change the pixel coordinate frame everything else uses.
+3. **`detection.FeatureDetector`** — wall-thickness estimate via distance transform, door swing arcs,
+   windows. It also produces `raw_centerlines`, but the pipeline no longer uses those for walls
+   (see below).
+4. **`scale_dimension.ScaleAndDimensionAnalyzer`** — OCR (easyocr first, pytesseract fallback, both
+   silently degrading to empty results), parses strings like `3.50 m`, `3500`, `12'-6"`,
+   `Scale 1:100`, and associates each with a nearby thin line to get a px↔real-unit ratio. Scale
+   precedence in the pipeline: `custom_scale` → `manual_calibration` (2 points + real distance) →
+   AI-reported `1:50` heuristic → OCR estimate → fallback.
+5. **`sdf_vectorizer.SDFVectorizer`** — the actual vectorizer. Three sub-engines in one file:
+   `SDFField` (Euclidean distance transform → medial-axis ridges carrying per-pixel thickness),
+   `ManhattanContourRegularizer` (orthogonal snapping, collinear merging, endpoint/junction
+   snapping), `PlanarGraphEngine` (networkx cycle basis over wall endpoints → closed room polygons).
+   Wall thickness comes from the distance field, and `thickness >= 0.18 m` is what makes a wall
+   EXTERIOR.
+6. **`semantic_layerizer.SemanticLayerizer`** — re-applies the exterior/interior threshold and buckets
+   entities; currently only feeds counts into `metadata["layer_summary"]`.
+7. **`cad_exporter.CADExporter`** — builds the ezdxf R2018 document. This is where the image→CAD
+   coordinate flip happens (`_transform_point`: Y is inverted because raster Y grows downward and CAD
+   Y grows up, and px are multiplied by `units_per_pixel`). `export()` writes `.dxf`, tries DWG
+   conversion, and renders `.png` / `.jpg` / `_comparison.jpg`.
+
+### Things that will mislead you if you only skim
+
+- `pipeline.py` constructs `GeometricVectorizer` (`vectorizer.py`) and `AIPrecisionReconstructor`
+  (`ai_precision_reconstructor.py`) in `__init__`, but **never calls them**. `vectorizer.py` is the
+  legacy Hough-line / double-wall-pairing path that `SDFVectorizer` replaced; both files still carry
+  live tests and are still fed to the AI critic as context. Don't assume a change there affects
+  output — verify it's on the call path first.
+- Layer names exist in two unrelated places: `CADExporter._setup_layers` defines the layers actually
+  written to DXF (`WALLS_EXTERIOR`, `WALLS_INTERIOR`, `DOORS`, `WINDOWS`, `DIMENSIONS`,
+  `ROOM_LABELS`, …), while `SemanticLayerizer.LAYER_MAPPING` holds AIA-style names (`A-WALL-EXTR`, …)
+  that nothing consumes. Change the exporter, not the mapping.
+- DWG output is best-effort: `convert_dxf_to_dwg` shells out to `dxf2dwg` (LibreDWG) or ODA File
+  Converter at hardcoded Windows paths, and when neither exists `export()` silently sets
+  `result["dwg"] = dxf_path`. A `dwg` key in the result does not prove a DWG was produced.
+- `scan2cad/config.json` (tuned hyperparameters) is written by `--auto-tune` and read by the
+  benchmark runner only — the CLI, UI, and library API do **not** read it; they take constructor
+  kwargs.
+
+### Optional dependencies degrade silently
+
+Nearly every external capability is wrapped in a bare `except: pass`: OCR engines, PDF rendering, AI
+providers, DWG conversion. A run that produces zero dimensions or no AI metadata usually means a
+missing dependency or key, not a logic bug — check for the module before debugging the algorithm.
+`requirements.txt` is incomplete: `easyocr`, `matplotlib`, `networkx`, `google-genai`, `openai`, and
+`anthropic` are all imported but unlisted.
+
+## AI provider usage
+
+`.env` at the repo root is loaded manually by `ai_analyzer._load_env()` (no python-dotenv), and only
+`GEMINI_API_KEY` / `OPENAI_API_KEY` are actually read by the code.
+
+Every AI call site iterates a list of model names and falls through to the next on exception, so the
+lists mix real and speculative IDs (`gemini-3.7-flash`, `gpt-5.6-sol`, …); unavailable ones cost a
+failed request each. Call sites: `ai_analyzer.py`, `ai_precision_reconstructor.py`,
+`self_improvement/ai_critic.py`, `self_improvement/reward_engine.py`.
+
+Pass `use_ai=False` to `FloorPlanReconstructor` for deterministic, offline behavior — the tests all
+do this, and so should any repro you write.
+
+## Self-improvement subsystem
+
+`scan2cad/self_improvement/` is a benchmarking and auto-tuning harness around the pipeline, driven by
+`runner.BenchmarkRunner`. It processes `examples/input/`, scores each result with
+`metrics.MetricEvaluator` (wall IoU, topological connectivity, fragmentation, room closure →
+`overall_score` 0-100), renders 3-panel diff sheets via `visual_diff`, optionally asks a vision model
+to critique the render alongside the source code (`ai_critic` + `codebase_reader`), and writes
+Markdown/HTML reports plus proposed code patches into `examples/benchmark_results/`.
+
+**Most of this subsystem is wired up but never runs.** `BenchmarkRunner.__init__` constructs
+`reward_engine`, `gt_benchmarker`, and `agentic_evolver`, and no other line of `runner.py` references
+any of them. So the composite reward (fidelity .35 / topology .25 / rooms .20 / cleanliness .10 / AI
+sanity .10), the ground-truth distortion loop in `ground_truth_evaluator` + `distortion_generator`,
+and the `agentic_evolver` prompt are all dead on the `runner` path — reachable only by importing them
+directly (which is what `tests/` does). What a benchmark run *actually* exercises is:
+`MetricEvaluator` → `VisualDiffEngine` → `AICritic` → `CodeImprover` → reports, plus `optimizer`
+under `--auto-tune`. Patch proposals are advisory text; nothing applies them.
+
+Two structural limits worth knowing before trusting any output from this loop:
+
+- **The score has no ground truth.** `MetricEvaluator` scores reconstructed walls against
+  `geometry_mask` — the pipeline's *own* preprocessing output. When preprocessing drops the drawing,
+  the reference drops with it and the score goes *up*. A sheet reconstructed as 2 walls currently
+  outscores one reconstructed as 78.
+- **The critic cannot see the vectorizer.** `CodebaseReader.CORE_MODULES` omits `sdf_vectorizer.py`
+  (every wall and room comes from there) while including the dead `vectorizer.py`, so proposed
+  patches land on modules that cannot affect wall output.
+
+## Conventions
+
+- Pixel coordinates everywhere upstream of `CADExporter`; real-world units only after
+  `_transform_point` or via `ScaleInfo.units_per_pixel`.
+- `Wall` stores a centerline plus thickness; call `wall.generate_boundary()` after mutating either to
+  refresh `polygon` / `left_line` / `right_line`.
+- Every model dataclass has `to_dict()` — that is the shape the UI's JSON API and the reports consume.
+- `scratch/` holds throwaway experiment scripts and `debug_out/` intermediate mask dumps; neither is
+  part of the package.
