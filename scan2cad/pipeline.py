@@ -25,6 +25,7 @@ from scan2cad.detection import FeatureDetector
 from scan2cad.scale_dimension import ScaleAndDimensionAnalyzer
 from scan2cad.cad_exporter import CADExporter
 from scan2cad.ai_analyzer import AIAnalyzer
+from scan2cad.ai_roi import AIRegionProposer, boxes_to_pixels, transform_boxes
 from scan2cad.sdf_vectorizer import SDFVectorizer
 from scan2cad.semantic_layerizer import SemanticLayerizer
 
@@ -41,8 +42,12 @@ class FloorPlanReconstructor:
         min_wall_len_px: float = 18.0,
         collinear_gap_max_px: float = 35.0,
         use_ai: bool = True,
+        use_ai_regions: bool = True,
     ):
         self.use_ai = use_ai
+        # Region proposals are cached per image, so they stay reproducible and cost one call
+        # per drawing. Independent of use_ai, which controls the crop/rotate step.
+        self.use_ai_regions = use_ai_regions
         self.preprocessor = ImagePreprocessor(deskew=deskew)
         self.detector = FeatureDetector(orthogonal_tolerance_deg=orthogonal_snap_deg)
         self.scale_analyzer = ScaleAndDimensionAnalyzer(default_units=target_unit)
@@ -59,6 +64,7 @@ class FloorPlanReconstructor:
         self.semantic_layerizer = SemanticLayerizer()
         self.exporter = CADExporter(target_unit=target_unit)
         self.ai_analyzer = AIAnalyzer()
+        self.region_proposer = AIRegionProposer()
 
     def reconstruct(
         self,
@@ -108,12 +114,36 @@ class FloorPlanReconstructor:
         prep = self.preprocessor.process(processed_bgr)
         h, w = prep["height"], prep["width"]
 
+        # 3b. AI region proposals: where to look, not what the geometry is. Cached per image.
+        #     Proposed on the pre-deskew frame, then mapped through the deskew so the boxes land
+        #     in the same frame the walls are vectorized in.
+        door_regions: List[Tuple[int, int, int, int]] = []
+        region_meta: Dict[str, Any] = {}
+        if self.use_ai_regions and self.region_proposer.is_available():
+            try:
+                proposals = self.region_proposer.propose(processed_bgr)
+                boxes = [s["box"] for s in proposals.symbols_of("door")]
+                door_regions = transform_boxes(
+                    boxes_to_pixels(boxes, processed_bgr.shape[:2], pad_frac=0.35),
+                    prep.get("deskew_matrix"),
+                    (h, w),
+                )
+                region_meta = {
+                    "source": proposals.source,
+                    "door_regions": len(door_regions),
+                    "window_regions": len(proposals.symbols_of("window")),
+                    "has_plan_region": proposals.plan_region is not None,
+                }
+            except Exception as e:
+                print(f"[FloorPlanReconstructor] region proposal notice: {e}")
+
         # 4. Feature Detection (Walls, Openings)
         det = self.detector.detect_all(
             prep["original_bgr"],
             prep["binary"],
             prep["geometry_mask"],
             gray=prep["gray"],
+            door_regions=door_regions,
         )
 
         # 5. OCR & Scale Detection
@@ -194,6 +224,7 @@ class FloorPlanReconstructor:
                 "door_count": len(det.get("doors", [])),
                 "window_count": len(windows),
                 "ai_assisted": bool(ai_meta),
+                "ai_regions": region_meta,
                 "layer_summary": {
                     "exterior_walls": len(layer_meta["exterior_walls"]),
                     "interior_walls": len(layer_meta["interior_walls"]),

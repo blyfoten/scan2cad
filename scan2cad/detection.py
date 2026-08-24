@@ -270,6 +270,7 @@ class FeatureDetector:
         original_binary: np.ndarray,
         wall_mask: np.ndarray,
         wall_thickness_px: Optional[float] = None,
+        regions: Optional[List[Tuple[int, int, int, int]]] = None,
     ) -> List[Opening]:
         """Detects door swing arcs by fitting circles to skeleton branches.
 
@@ -287,6 +288,12 @@ class FeatureDetector:
         arc becomes its own branch and a least-squares circle through its pixels is meaningful.
         Detection is deliberately conservative: a missing door is easy to add in CAD, while
         hundreds of phantom doors make the export unusable.
+
+        `regions` are pixel boxes (x0, y0, x1, y1) where a door is already believed to be, from
+        AI region proposals. Inside one, thresholds relax: the global scan has to survive an
+        entire sheet of clutter, so it must reject anything doubtful, whereas a box that is
+        already believed to hold a door can afford to accept one. That is how recall and
+        precision improve together instead of trading off.
         """
         h_img, w_img = original_binary.shape[:2]
         thickness = wall_thickness_px if (wall_thickness_px and wall_thickness_px > 1.0) else 4.0
@@ -320,6 +327,11 @@ class FeatureDetector:
         hinge_tolerance = max(10.0, 3.5 * thickness)
         min_branch_px = max(12, int(3.5 * thickness))
 
+        region_boxes = list(regions or [])
+
+        def region_of(x: float, y: float) -> bool:
+            return any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in region_boxes)
+
         openings: List[Opening] = []
         door_id = 1
 
@@ -329,11 +341,13 @@ class FeatureDetector:
 
             ys, xs = np.where(labels == i)
             pts = np.column_stack([xs, ys]).astype(np.float64)
+            in_region = bool(region_boxes) and region_of(float(xs.mean()), float(ys.mean()))
 
             # Reject straight branches: walls, door leaves, dimension lines, witness lines.
             centred = pts - pts.mean(axis=0)
             eigenvalues = np.sort(np.linalg.eigvalsh(np.cov(centred.T)))
-            if eigenvalues[1] <= 0 or eigenvalues[0] / eigenvalues[1] < 0.015:
+            straightness_floor = 0.004 if in_region else 0.015
+            if eigenvalues[1] <= 0 or eigenvalues[0] / eigenvalues[1] < straightness_floor:
                 continue
 
             fit = self._fit_circle_ransac(
@@ -350,18 +364,22 @@ class FeatureDetector:
             # junction so the two stay in one branch. Judge the arc on its own inliers, but
             # require enough of them that a stray curve cannot pass as a swing.
             arc_px = int(inliers.sum())
-            if inliers.mean() < 0.55 or arc_px < max(10, int(1.2 * radius)):
+            min_inlier_frac = 0.35 if in_region else 0.55
+            min_arc_px = max(8, int(0.7 * radius)) if in_region else max(10, int(1.2 * radius))
+            if inliers.mean() < min_inlier_frac or arc_px < min_arc_px:
                 continue
 
             angles = np.degrees(np.arctan2(pts[inliers, 1] - cy, pts[inliers, 0] - cx))
             span, start_angle, end_angle = self._angular_span(angles)
-            if not (50.0 <= span <= 140.0):  # a door swings a quarter turn, give or take
+            span_lo, span_hi = (35.0, 170.0) if in_region else (50.0, 140.0)
+            if not (span_lo <= span <= span_hi):  # a door swings a quarter turn, give or take
                 continue
 
             ix, iy = int(round(cx)), int(round(cy))
             if not (0 <= ix < w_img and 0 <= iy < h_img):
                 continue
-            if wall_dist is not None and wall_dist[iy, ix] > hinge_tolerance:
+            hinge_limit = hinge_tolerance * (3.0 if in_region else 1.0)
+            if wall_dist is not None and wall_dist[iy, ix] > hinge_limit:
                 continue  # hinge floating in open space: furniture, fixture, stair nosing
 
             openings.append(Opening(
@@ -534,6 +552,7 @@ class FeatureDetector:
         binary: np.ndarray,
         geometry_mask: np.ndarray,
         gray: Optional[np.ndarray] = None,
+        door_regions: Optional[List[Tuple[int, int, int, int]]] = None,
     ) -> Dict[str, Any]:
         """Runs complete multi-source detection pipeline."""
         if gray is None:
@@ -548,7 +567,9 @@ class FeatureDetector:
         mask_lines = self.detect_line_segments(wall_mask)
         raw_centerlines = gray_lines + direct_lines + mask_lines
         
-        door_openings = self.detect_door_swings(binary, wall_mask, wall_thickness_px=int_thick_px)
+        door_openings = self.detect_door_swings(
+            binary, wall_mask, wall_thickness_px=int_thick_px, regions=door_regions
+        )
 
         return {
             "wall_mask": wall_mask,

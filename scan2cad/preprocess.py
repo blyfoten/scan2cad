@@ -116,24 +116,30 @@ class ImagePreprocessor:
         median_angle = float(np.median(angles))
         return median_angle
 
+    @staticmethod
+    def rotation_matrix(shape: Tuple[int, int], angle_deg: float) -> Tuple[np.ndarray, int, int]:
+        """Returns (matrix, new_width, new_height) for a canvas-expanding rotation.
+
+        Exposed so callers can map coordinates -- an AI-proposed region of interest, say --
+        through the same deskew the pixels went through, instead of guessing the transform.
+        """
+        h, w = shape[:2]
+        center = (w / 2.0, h / 2.0)
+        M = cv2.getRotationMatrix2D(center, angle_deg, 1.0)
+        cos = np.abs(M[0, 0])
+        sin = np.abs(M[0, 1])
+        new_w = int((h * sin) + (w * cos))
+        new_h = int((h * cos) + (w * sin))
+        M[0, 2] += (new_w / 2.0) - center[0]
+        M[1, 2] += (new_h / 2.0) - center[1]
+        return M, new_w, new_h
+
     def rotate_image(self, img: np.ndarray, angle_deg: float) -> np.ndarray:
         """Rotates image around center with white background padding."""
         if abs(angle_deg) < 0.1:
             return img
 
-        h, w = img.shape[:2]
-        center = (w / 2.0, h / 2.0)
-        M = cv2.getRotationMatrix2D(center, angle_deg, 1.0)
-        
-        # Calculate new bounding dimensions
-        cos = np.abs(M[0, 0])
-        sin = np.abs(M[0, 1])
-        new_w = int((h * sin) + (w * cos))
-        new_h = int((h * cos) + (w * sin))
-
-        # Adjust the translation
-        M[0, 2] += (new_w / 2.0) - center[0]
-        M[1, 2] += (new_h / 2.0) - center[1]
+        M, new_w, new_h = self.rotation_matrix(img.shape[:2], angle_deg)
 
         border_val = (255, 255, 255) if len(img.shape) == 3 else 255
         rotated = cv2.warpAffine(
@@ -248,9 +254,11 @@ class ImagePreprocessor:
         gray = cv2.cvtColor(original_bgr, cv2.COLOR_BGR2GRAY)
         
         skew_angle = 0.0
+        deskew_matrix = None
         if self.deskew:
             skew_angle = self.detect_skew_angle(gray)
             if abs(skew_angle) > 0.2:
+                deskew_matrix, _, _ = self.rotation_matrix(original_bgr.shape[:2], -skew_angle)
                 original_bgr = self.rotate_image(original_bgr, -skew_angle)
                 gray = cv2.cvtColor(original_bgr, cv2.COLOR_BGR2GRAY)
 
@@ -264,6 +272,9 @@ class ImagePreprocessor:
             "geometry_mask": geometry_mask,
             "text_mask": text_mask,
             "skew_angle": skew_angle,
+            # Affine actually applied by deskew, or None. Lets callers move coordinates from the
+            # input frame into the frame the walls are vectorized in.
+            "deskew_matrix": deskew_matrix,
             "height": original_bgr.shape[0],
             "width": original_bgr.shape[1],
         }

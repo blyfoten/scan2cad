@@ -46,3 +46,6 @@ scan2cad/ui/temp_sessions/
 /*.svg
 /*.png
 /*.jpg
+
+# Cached AI region proposals (regenerate by deleting; one call per drawing)
+.roi_cache/
