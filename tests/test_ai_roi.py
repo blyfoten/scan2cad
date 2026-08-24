@@ -132,3 +132,53 @@ def test_cached_result_is_used_without_a_provider(tmp_path):
 
     result = proposer.propose(image)
     assert len(result.symbols_of("door")) == 1
+
+
+def test_content_mask_keeps_plan_and_drops_excluded():
+    from scan2cad.ai_roi import build_content_mask
+
+    mask = build_content_mask((100, 100), plan_region_px=(10, 10, 90, 90),
+                              excluded_px=[(60, 60, 80, 80)])
+    assert mask[50, 50] == 255      # inside the plan
+    assert mask[5, 5] == 0          # outside the plan
+    assert mask[70, 70] == 0        # inside an excluded box
+
+
+def test_content_mask_defaults_to_everything():
+    from scan2cad.ai_roi import build_content_mask
+
+    assert (build_content_mask((20, 20)) == 255).all()
+
+
+def test_apply_content_mask_restricts_geometry():
+    from scan2cad.ai_roi import apply_content_mask, build_content_mask
+
+    geometry = np.zeros((100, 100), dtype=np.uint8)
+    geometry[20:80, 20:80] = 255        # the plan
+    geometry[85:95, 10:90] = 255        # a title block
+    binary = geometry.copy()
+
+    mask = build_content_mask((100, 100), plan_region_px=(10, 10, 82, 82))
+    masked_geom, masked_bin, meta = apply_content_mask(geometry, binary, mask)
+
+    assert meta["applied"] is True
+    assert masked_geom[90, 50] == 0, "title block survived the crop"
+    assert masked_geom[50, 50] == 255, "plan geometry was removed"
+    assert meta["discarded_geometry_px"] > 0
+
+
+def test_apply_content_mask_refuses_a_destructive_crop():
+    """A confidently wrong region box must not delete the drawing before vectorization."""
+    from scan2cad.ai_roi import apply_content_mask, build_content_mask
+
+    geometry = np.zeros((100, 100), dtype=np.uint8)
+    geometry[20:80, 20:80] = 255
+    binary = geometry.copy()
+
+    # A box covering a corner far from the actual plan.
+    mask = build_content_mask((100, 100), plan_region_px=(0, 0, 12, 12))
+    masked_geom, masked_bin, meta = apply_content_mask(geometry, binary, mask)
+
+    assert meta["applied"] is False
+    assert "discard" in meta["reason"]
+    assert (masked_geom == geometry).all(), "geometry was modified despite refusing the crop"

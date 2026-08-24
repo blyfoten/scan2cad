@@ -25,7 +25,13 @@ from scan2cad.detection import FeatureDetector
 from scan2cad.scale_dimension import ScaleAndDimensionAnalyzer
 from scan2cad.cad_exporter import CADExporter
 from scan2cad.ai_analyzer import AIAnalyzer
-from scan2cad.ai_roi import AIRegionProposer, boxes_to_pixels, transform_boxes
+from scan2cad.ai_roi import (
+    AIRegionProposer,
+    apply_content_mask,
+    boxes_to_pixels,
+    build_content_mask,
+    transform_boxes,
+)
 from scan2cad.sdf_vectorizer import SDFVectorizer
 from scan2cad.semantic_layerizer import SemanticLayerizer
 
@@ -119,20 +125,48 @@ class FloorPlanReconstructor:
         #     in the same frame the walls are vectorized in.
         door_regions: List[Tuple[int, int, int, int]] = []
         region_meta: Dict[str, Any] = {}
+        geometry_for_walls = prep["geometry_mask"]
+        binary_for_walls = prep["binary"]
+
         if self.use_ai_regions and self.region_proposer.is_available():
             try:
                 proposals = self.region_proposer.propose(processed_bgr)
-                boxes = [s["box"] for s in proposals.symbols_of("door")]
-                door_regions = transform_boxes(
-                    boxes_to_pixels(boxes, processed_bgr.shape[:2], pad_frac=0.35),
-                    prep.get("deskew_matrix"),
-                    (h, w),
-                )
+
+                def to_frame(boxes, pad):
+                    return transform_boxes(
+                        boxes_to_pixels(boxes, processed_bgr.shape[:2], pad_frac=pad),
+                        prep.get("deskew_matrix"),
+                        (h, w),
+                    )
+
+                door_regions = to_frame([s["box"] for s in proposals.symbols_of("door")], 0.35)
+
+                # Restrict wall extraction to the floor plan itself. Title blocks, schedules and
+                # legends are dense orthogonal linework, which is precisely what a wall
+                # vectorizer latches onto.
+                plan_px = to_frame([proposals.plan_region], 0.02) if proposals.plan_region else []
+                excluded_px = to_frame([e["box"] for e in proposals.excluded_regions], 0.0)
+
+                mask_meta: Dict[str, Any] = {"applied": False, "reason": "no plan region"}
+                if plan_px or excluded_px:
+                    content_mask = build_content_mask(
+                        (h, w),
+                        plan_region_px=plan_px[0] if plan_px else None,
+                        excluded_px=excluded_px,
+                    )
+                    geometry_for_walls, binary_for_walls, mask_meta = apply_content_mask(
+                        prep["geometry_mask"], prep["binary"], content_mask
+                    )
+                    if not mask_meta["applied"]:
+                        print(f"[FloorPlanReconstructor] content mask skipped: {mask_meta['reason']}")
+
                 region_meta = {
                     "source": proposals.source,
                     "door_regions": len(door_regions),
                     "window_regions": len(proposals.symbols_of("window")),
                     "has_plan_region": proposals.plan_region is not None,
+                    "excluded_regions": [e.get("kind") for e in proposals.excluded_regions],
+                    "content_mask": mask_meta,
                 }
             except Exception as e:
                 print(f"[FloorPlanReconstructor] region proposal notice: {e}")
@@ -140,8 +174,8 @@ class FloorPlanReconstructor:
         # 4. Feature Detection (Walls, Openings)
         det = self.detector.detect_all(
             prep["original_bgr"],
-            prep["binary"],
-            prep["geometry_mask"],
+            binary_for_walls,
+            geometry_for_walls,
             gray=prep["gray"],
             door_regions=door_regions,
         )
@@ -178,8 +212,8 @@ class FloorPlanReconstructor:
 
         # 6. Medial Axis SDF & Manhattan Regularized Vectorization
         sdf_res = self.sdf_vectorizer.vectorize(
-            binary_mask=prep["binary"],
-            geometry_mask=prep["geometry_mask"],
+            binary_mask=binary_for_walls,
+            geometry_mask=geometry_for_walls,
             scale=scale_info,
         )
 
@@ -189,7 +223,7 @@ class FloorPlanReconstructor:
         # Windows and Openings
         doors = det.get("doors", [])
         windows = self.detector.detect_windows(
-            prep["binary"], det.get("wall_mask", prep["geometry_mask"]), walls, doors=doors
+            binary_for_walls, det.get("wall_mask", geometry_for_walls), walls, doors=doors
         )
         all_openings = doors + windows
 

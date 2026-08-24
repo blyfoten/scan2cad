@@ -159,6 +159,67 @@ def transform_boxes(
     return result
 
 
+def build_content_mask(
+    shape: Tuple[int, int],
+    plan_region_px: Optional[Tuple[int, int, int, int]] = None,
+    excluded_px: Optional[List[Tuple[int, int, int, int]]] = None,
+) -> np.ndarray:
+    """Builds a mask of the drawing worth vectorizing: inside the plan, outside the furniture.
+
+    Title blocks, schedules, legends and scale bars are dense orthogonal linework, which is
+    exactly what a wall vectorizer is built to find. On one sheet the plan occupies 35% of the
+    page, so most of what was being turned into walls was never architecture at all.
+    """
+    h, w = shape[:2]
+    mask = np.zeros((h, w), dtype=np.uint8)
+
+    if plan_region_px:
+        x0, y0, x1, y1 = plan_region_px
+        mask[max(0, y0):min(h, y1), max(0, x0):min(w, x1)] = 255
+    else:
+        mask[:] = 255
+
+    for x0, y0, x1, y1 in (excluded_px or []):
+        mask[max(0, y0):min(h, y1), max(0, x0):min(w, x1)] = 0
+
+    return mask
+
+
+def apply_content_mask(
+    geometry_mask: np.ndarray,
+    binary_mask: np.ndarray,
+    content_mask: np.ndarray,
+    min_retained_frac: float = 0.15,
+) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any]]:
+    """Restricts the masks used for wall extraction, refusing to apply a destructive crop.
+
+    The guard is not optional. Losing the drawing before vectorization is the single most
+    damaging failure this pipeline has had, and a confidently wrong region box would do exactly
+    that -- silently, and with a plausible-looking score attached.
+    """
+    before = int((geometry_mask > 0).sum())
+    if before == 0:
+        return geometry_mask, binary_mask, {"applied": False, "reason": "empty geometry"}
+
+    masked_geometry = cv2.bitwise_and(geometry_mask, content_mask)
+    retained = int((masked_geometry > 0).sum())
+    fraction = retained / before
+
+    if fraction < min_retained_frac:
+        return geometry_mask, binary_mask, {
+            "applied": False,
+            "reason": f"would discard {100 * (1 - fraction):.1f}% of geometry",
+            "retained_fraction": round(fraction, 4),
+        }
+
+    masked_binary = cv2.bitwise_and(binary_mask, content_mask)
+    return masked_geometry, masked_binary, {
+        "applied": True,
+        "retained_fraction": round(fraction, 4),
+        "discarded_geometry_px": before - retained,
+    }
+
+
 class AIRegionProposer:
     """Proposes regions of interest for one drawing, with on-disk caching."""
 
