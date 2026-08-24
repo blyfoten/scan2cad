@@ -211,9 +211,19 @@ class FloorPlanReconstructor:
             scale_info = self.scale_analyzer.estimate_scale(dimensions, (h, w))
 
         # 6. Medial Axis SDF & Manhattan Regularized Vectorization
+        # Vectorize the solidified wall mask, not the raw strokes. Walls are drawn as double
+        # lines, and the medial axis of a thin stroke is the stroke itself -- so feeding
+        # geometry_mask traced the wall FACES, leaving centrelines lying alongside each wall
+        # rather than down it, and reporting stroke width (3.8px) as wall thickness instead of
+        # the real 10.1px. extract_wall_mask already bridges the double-line cavity into a solid
+        # band; it was only being used for door and window detection.
+        wall_solid = det.get("wall_mask")
+        if wall_solid is None or not wall_solid.any():
+            wall_solid = geometry_for_walls
+
         sdf_res = self.sdf_vectorizer.vectorize(
-            binary_mask=binary_for_walls,
-            geometry_mask=geometry_for_walls,
+            binary_mask=wall_solid,
+            geometry_mask=wall_solid,
             scale=scale_info,
             wall_thickness_px=det.get("interior_thickness_px"),
         )

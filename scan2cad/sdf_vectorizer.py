@@ -297,60 +297,88 @@ class ManhattanContourRegularizer:
             pts_sorted = sorted(pts, key=lambda p: p.x * dx + p.y * dy)
             return LineSegment(pts_sorted[0], pts_sorted[-1])
 
+    @staticmethod
+    def _axis_of(seg: LineSegment) -> Optional[str]:
+        """'h', 'v', or None -- the axis a snapped segment lies on."""
+        dx = abs(seg.end.x - seg.start.x)
+        dy = abs(seg.end.y - seg.start.y)
+        if dy <= 1e-6 and dx > 1e-6:
+            return "h"
+        if dx <= 1e-6 and dy > 1e-6:
+            return "v"
+        return None
+
     def _node_junctions(self, segments: List[LineSegment]) -> List[LineSegment]:
-        """Snaps endpoints of nearby wall segments to exact shared junction nodes (L/T-junctions)."""
+        """Snaps endpoints to shared junction nodes WITHOUT breaking axis alignment.
+
+        This step used to undo the Manhattan snapping that precedes it. Endpoints were moved to
+        a cluster centroid in any direction, by up to snap_distance_px, which both tilted the
+        segment and dragged it off the wall it was tracing -- 26% of output walls came out
+        non-orthogonal, and centrelines sat parallel to the wall bands instead of on them.
+
+        A junction only ever needs the endpoint to travel ALONG the wall: a horizontal wall
+        extends or trims in x while keeping its y, and vice versa. That closes corners and
+        T-junctions while leaving orientation and offset untouched.
+        """
         if not segments:
             return []
 
-        # Collect all endpoints
+        axes = [self._axis_of(seg) for seg in segments]
+
         vertices: List[Point2D] = []
         for seg in segments:
             vertices.append(seg.start)
             vertices.append(seg.end)
 
-        # Cluster vertices within snap distance
         clustered_pts: List[Point2D] = []
         cluster_map: Dict[int, Point2D] = {}
-
         for i, v in enumerate(vertices):
-            found_cluster = False
+            found = False
             for c_pt in clustered_pts:
                 if v.distance_to(c_pt) <= self.snap_distance_px:
                     cluster_map[i] = c_pt
-                    found_cluster = True
+                    found = True
                     break
-            if not found_cluster:
+            if not found:
                 clustered_pts.append(Point2D(v.x, v.y))
                 cluster_map[i] = clustered_pts[-1]
 
-        # Rebuild segments with clustered junction nodes
+        def constrain(original: Point2D, target: Point2D, axis: Optional[str]) -> Point2D:
+            if axis == "h":
+                return Point2D(target.x, original.y)   # slide along the wall, hold the offset
+            if axis == "v":
+                return Point2D(original.x, target.y)
+            return target
+
         noded: List[LineSegment] = []
-        for s_idx in range(len(segments)):
-            start_v = cluster_map[s_idx * 2]
-            end_v = cluster_map[s_idx * 2 + 1]
+        noded_axes: List[Optional[str]] = []
+        for s_idx, seg in enumerate(segments):
+            axis = axes[s_idx]
+            start_v = constrain(seg.start, cluster_map[s_idx * 2], axis)
+            end_v = constrain(seg.end, cluster_map[s_idx * 2 + 1], axis)
             if start_v.distance_to(end_v) >= self.min_wall_len_px:
                 noded.append(LineSegment(start_v, end_v))
+                noded_axes.append(axis)
 
-        # Also snap T-junctions: if an endpoint is very close to another segment's interior, project it onto the line
+        # T-junctions: an endpoint near another wall's interior extends onto it, again only
+        # along its own axis.
         final_segs: List[LineSegment] = []
         for i, seg in enumerate(noded):
+            axis = noded_axes[i]
             p1, p2 = seg.start, seg.end
             for j, other in enumerate(noded):
                 if i == j:
                     continue
-                # Snap p1 to other if close to other's interior
-                d1 = other.distance_to_point(p1)
-                if 0.5 < d1 <= self.snap_distance_px:
+                if 0.5 < other.distance_to_point(p1) <= self.snap_distance_px:
                     proj = self._project_point_on_segment(p1, other)
                     if proj:
-                        p1 = proj
-                # Snap p2 to other if close
-                d2 = other.distance_to_point(p2)
-                if 0.5 < d2 <= self.snap_distance_px:
+                        p1 = constrain(p1, proj, axis)
+                if 0.5 < other.distance_to_point(p2) <= self.snap_distance_px:
                     proj = self._project_point_on_segment(p2, other)
                     if proj:
-                        p2 = proj
-            final_segs.append(LineSegment(p1, p2))
+                        p2 = constrain(p2, proj, axis)
+            if p1.distance_to(p2) >= self.min_wall_len_px:
+                final_segs.append(LineSegment(p1, p2))
 
         return final_segs
 
