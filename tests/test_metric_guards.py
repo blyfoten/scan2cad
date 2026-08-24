@@ -165,3 +165,23 @@ def test_console_output_is_encodable_on_a_legacy_windows_console():
                 offenders.append(f"{path}:{lineno}")
 
     assert not offenders, "print statements unrenderable on a cp1252 console: " + ", ".join(offenders)
+
+
+def test_line_weight_threshold_splits_two_pen_weights():
+    """Walls are drawn heavier than furniture; the split is measurable from the drawing."""
+    from scan2cad.sdf_vectorizer import SDFVectorizer
+
+    thicknesses = [2.0] * 40 + [10.0] * 40          # annotation vs wall weight
+    lengths = [30.0] * 40 + [300.0] * 40
+    threshold = SDFVectorizer._line_weight_threshold(thicknesses, lengths)
+
+    assert threshold is not None
+    assert 2.0 < threshold < 10.0
+
+
+def test_line_weight_threshold_declines_on_one_pen_weight():
+    """A single population must not be split down the middle."""
+    from scan2cad.sdf_vectorizer import SDFVectorizer
+
+    assert SDFVectorizer._line_weight_threshold([4.0] * 50, [100.0] * 50) is None
+    assert SDFVectorizer._line_weight_threshold([4.0, 4.1], [10.0, 10.0]) is None

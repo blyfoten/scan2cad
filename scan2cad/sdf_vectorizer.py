@@ -441,6 +441,13 @@ class PlanarGraphEngine:
 class SDFVectorizer:
     """High-level Vectorization Engine combining SDF Distance Fields, Manhattan Regularization, and Planar Topology."""
 
+    # A line-weight threshold is accepted only if the geometry it keeps still accounts for this
+    # fraction of total drawn length. Measured on the sample corpus, the Otsu split retains
+    # 11-17% -- it cuts into the building itself -- while 0.6x the measured wall thickness
+    # retains 36-85%. The floor sits between the two so the aggressive cut is rejected in favour
+    # of the milder one rather than being taken on trust.
+    MIN_RETAINED_LENGTH_FRAC = 0.25
+
     def __init__(
         self,
         orthogonal_tolerance_deg: float = 10.0,
@@ -457,13 +464,75 @@ class SDFVectorizer:
         )
         self.graph_engine = PlanarGraphEngine()
 
+    @staticmethod
+    def _line_weight_threshold(
+        thicknesses: List[float],
+        lengths: List[float],
+        bins: int = 64,
+    ) -> Optional[float]:
+        """Otsu split of a length-weighted stroke-thickness histogram, or None if unimodal.
+
+        Architectural drawings use two pen weights inside the plan: heavy for walls, light for
+        furniture, fixtures and annotation. That makes the thickness distribution bimodal, so the
+        cut can be measured from the drawing itself.
+
+        Deriving it instead from FeatureDetector.estimate_wall_thickness does not work: that
+        takes the 25th percentile of skeleton thickness, which on a sheet dominated by thin
+        annotation measures the annotation, and it bottoms out at its own 4.0px clamp -- which is
+        exactly what it returned for two of the four sample sheets.
+        """
+        if len(thicknesses) < 8:
+            return None
+
+        t = np.asarray(thicknesses, dtype=np.float64)
+        w = np.asarray(lengths, dtype=np.float64)
+        w = np.clip(w, 1e-6, None)
+
+        lo, hi = float(t.min()), float(t.max())
+        if hi - lo < 1e-3:
+            return None
+
+        hist, edges = np.histogram(t, bins=bins, range=(lo, hi), weights=w)
+        total = hist.sum()
+        if total <= 0:
+            return None
+
+        prob = hist / total
+        centres = (edges[:-1] + edges[1:]) / 2.0
+        omega = np.cumsum(prob)
+        mu = np.cumsum(prob * centres)
+        mu_total = mu[-1]
+
+        denom = omega * (1.0 - omega)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            variance = np.where(denom > 1e-12, (mu_total * omega - mu) ** 2 / denom, 0.0)
+
+        best = int(np.argmax(variance))
+        if variance[best] <= 0:
+            return None
+
+        # A real split needs mass on both sides; otherwise the population is one pen weight.
+        if omega[best] < 0.05 or omega[best] > 0.95:
+            return None
+
+        return float(centres[best])
+
     def vectorize(
         self,
         binary_mask: np.ndarray,
         geometry_mask: np.ndarray,
         scale: ScaleInfo,
+        wall_thickness_px: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Vectorizes a binary floor plan drawing into watertight CAD walls and rooms."""
+        """Vectorizes a binary floor plan drawing into watertight CAD walls and rooms.
+
+        wall_thickness_px is the measured typical wall thickness. Architectural drawings use a
+        line-weight hierarchy -- walls are drawn heavier than furniture, fixtures, leader lines
+        and dimension lines -- and the medial axis carries each ridge's own thickness, so that
+        convention is directly measurable. Without it every bed, kitchen table, wardrobe and
+        dimension leader inside the plan becomes a wall: overlaying the output on the villa
+        sample, every segment thinner than the median was furniture or an annotation line.
+        """
         h, w = binary_mask.shape[:2]
 
         # 1. Compute Euclidean Distance Transform (SDF)
@@ -479,10 +548,51 @@ class SDFVectorizer:
             raw_segments, thickness_map
         )
 
-        # 4. Construct Wall entities with physical scale
-        walls: List[Wall] = []
+        # 4. Construct Wall entities with physical scale, keeping only wall-weight strokes.
+        candidates = []
         for idx, seg in enumerate(snapped_segments):
-            thick_px = regularized_thickness.get(idx, 14.0)
+            candidates.append((seg, regularized_thickness.get(idx, 14.0)))
+
+        # Prefer a threshold measured from this drawing's own two pen weights.
+        # Two independent estimates of where wall weight begins, and they fail in opposite
+        # directions: the measured estimate bottoms out at its 4.0px clamp on sheets whose
+        # linework is mostly annotation, while the Otsu split lands too low on sheets whose
+        # pen weights are close together. Taking the stricter of the two covers both.
+        otsu = self._line_weight_threshold(
+            [t for _, t in candidates], [seg.length for seg, _ in candidates]
+        )
+        from_estimate = 0.6 * wall_thickness_px if (wall_thickness_px and wall_thickness_px > 1.0) else None
+
+        # Try the stricter cut first and step down if it would gut the drawing, rather than
+        # abandoning filtering altogether. Refusing a bad threshold must not mean keeping every
+        # furniture outline; a bad estimate must never do what the binarization bug did and
+        # delete the plan before it reaches the exporter.
+        labelled = [(v, name) for v, name in ((otsu, "otsu"), (from_estimate, "estimate")) if v is not None]
+        labelled.sort(reverse=True)
+
+        # Judge a candidate threshold by the drawing length it keeps, not the segment count.
+        # Furniture and annotation are many and short; walls are few and long, so a count-based
+        # floor happily accepts a cut that deletes the building and keeps the chairs.
+        total_length = sum(seg.length for seg, _ in candidates) or 1.0
+        kept = candidates
+        min_thickness_px = 0.0
+        threshold_source = "none"
+        thickness_filter_applied = False
+
+        for value, name in labelled:
+            trial = [(seg, t) for seg, t in candidates if t >= value]
+            if len(trial) < 4:
+                continue
+            retained_length = sum(seg.length for seg, _ in trial) / total_length
+            if retained_length >= self.MIN_RETAINED_LENGTH_FRAC:
+                kept = trial
+                min_thickness_px = value
+                threshold_source = name
+                thickness_filter_applied = True
+                break
+
+        walls: List[Wall] = []
+        for idx, (seg, thick_px) in enumerate(kept):
             thick_m = thick_px * scale.units_per_pixel
             wall_type = WallType.EXTERIOR if thick_m >= 0.18 else WallType.INTERIOR
             wall = Wall(
@@ -505,5 +615,9 @@ class SDFVectorizer:
             "dist_transform": dist_transform,
             "raw_segments_count": len(raw_segments),
             "snapped_walls_count": len(walls),
+            "thickness_filter_px": round(min_thickness_px, 2),
+            "thickness_filter_source": threshold_source,
+            "thickness_filter_applied": thickness_filter_applied,
+            "discarded_light_strokes": len(candidates) - len(kept),
             "rooms_count": len(rooms),
         }

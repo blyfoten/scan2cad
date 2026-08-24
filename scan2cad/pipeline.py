@@ -215,6 +215,7 @@ class FloorPlanReconstructor:
             binary_mask=binary_for_walls,
             geometry_mask=geometry_for_walls,
             scale=scale_info,
+            wall_thickness_px=det.get("interior_thickness_px"),
         )
 
         walls = sdf_res["walls"]
