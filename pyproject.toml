@@ -38,8 +38,10 @@ ai = [
     "google-genai>=1.0.0",
     "openai>=1.30.0",
 ]
-# Rendering the first page of a PDF blueprint. Also needs poppler on PATH.
+# PDF input. PyMuPDF needs no system binary and exposes the vector geometry of CAD plots;
+# pdf2image is the poppler-based fallback.
 pdf = [
+    "pymupdf>=1.24.0",
     "pdf2image>=1.16.0",
 ]
 dev = [

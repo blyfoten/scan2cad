@@ -54,8 +54,42 @@ class ImagePreprocessor:
         else:
             raise ValueError(f"Unsupported image input type: {type(file_source)}")
 
+    def _render_pdf_with_pymupdf(self, source: Any) -> Optional[np.ndarray]:
+        """Renders page 1 via PyMuPDF, which ships its own renderer and needs no system binary.
+
+        pdf2image shells out to poppler, which is not installed by default on Windows and is not
+        pip-installable, so PDF input -- the format most scanned drawings arrive in -- failed
+        outright on a stock machine.
+        """
+        try:
+            import pymupdf
+        except ImportError:
+            return None
+
+        try:
+            if isinstance(source, bytes):
+                doc = pymupdf.open(stream=source, filetype="pdf")
+            else:
+                doc = pymupdf.open(source)
+            with doc:
+                if doc.page_count == 0:
+                    return None
+                pix = doc[0].get_pixmap(dpi=self.target_dpi)
+                buf = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                if pix.n == 4:
+                    return cv2.cvtColor(buf, cv2.COLOR_RGBA2BGR)
+                if pix.n == 3:
+                    return cv2.cvtColor(buf, cv2.COLOR_RGB2BGR)
+                return cv2.cvtColor(buf, cv2.COLOR_GRAY2BGR)
+        except Exception:
+            return None
+
     def _load_pdf(self, pdf_path: str) -> np.ndarray:
-        """Renders first page of a PDF to high-res BGR image using pdf2image or fitz if available."""
+        """Renders first page of a PDF to high-res BGR image (PyMuPDF, or poppler via pdf2image)."""
+        rendered = self._render_pdf_with_pymupdf(pdf_path)
+        if rendered is not None:
+            return rendered
+
         try:
             from pdf2image import convert_from_path
             images = convert_from_path(pdf_path, dpi=self.target_dpi, first_page=1, last_page=1)
@@ -63,10 +97,16 @@ class ImagePreprocessor:
                 return cv2.cvtColor(np.array(images[0]), cv2.COLOR_RGB2BGR)
         except Exception:
             pass
-        raise RuntimeError("PDF conversion requires poppler/pdf2image installed.")
+        raise RuntimeError(
+            "Could not render PDF. Install PyMuPDF (pip install pymupdf) or poppler for pdf2image."
+        )
 
     def _load_pdf_bytes(self, pdf_bytes: bytes) -> np.ndarray:
         """Renders PDF bytes to high-res BGR image."""
+        rendered = self._render_pdf_with_pymupdf(pdf_bytes)
+        if rendered is not None:
+            return rendered
+
         try:
             from pdf2image import convert_from_bytes
             images = convert_from_bytes(pdf_bytes, dpi=self.target_dpi, first_page=1, last_page=1)
@@ -74,7 +114,9 @@ class ImagePreprocessor:
                 return cv2.cvtColor(np.array(images[0]), cv2.COLOR_RGB2BGR)
         except Exception:
             pass
-        raise RuntimeError("PDF conversion from bytes requires poppler/pdf2image installed.")
+        raise RuntimeError(
+            "Could not render PDF bytes. Install PyMuPDF (pip install pymupdf) or poppler for pdf2image."
+        )
 
     def detect_skew_angle(self, gray: np.ndarray, max_angle_deg: float = 15.0) -> float:
         """Detects the skew angle of the drawing in degrees (-max_angle_deg to +max_angle_deg)."""

@@ -6,6 +6,7 @@ import sys
 import argparse
 from scan2cad.pipeline import FloorPlanReconstructor
 from scan2cad.models import UnitType
+from scan2cad import pdf_vector
 
 
 def parse_args():
@@ -23,11 +24,71 @@ def parse_args():
         help="Manual 2-point scale calibration in format: x1,y1,x2,y2,distance (e.g. 100,200,450,200,5.0)",
     )
     parser.add_argument("--scale", type=float, help="Explicit scale in real-units per pixel (e.g. 0.01 for 1cm per pixel)")
+    parser.add_argument(
+        "--plot-scale",
+        type=int,
+        help="Plot ratio of a vector PDF, e.g. 50 for 1:50. Read from the page when the title "
+             "block has a real text layer; required otherwise for real-world units.",
+    )
+    parser.add_argument(
+        "--force-raster",
+        action="store_true",
+        help="Rasterize a vector PDF and run the CV pipeline instead of converting directly",
+    )
+    parser.add_argument("--page", type=int, default=1, help="PDF page to convert (1-based)")
     parser.add_argument("--svg-preview", help="Optional path to save an SVG vector visual preview")
     parser.add_argument("--png", help="Optional path to save a high-res PNG CAD rendering")
     parser.add_argument("--jpg", help="Optional path to save a high-res JPG CAD rendering")
     parser.add_argument("--comparison", help="Optional path to save a side-by-side original vs CAD comparison JPG")
     return parser.parse_args()
+
+
+def convert_vector_pdf(args, unit: UnitType) -> bool:
+    """Converts a vector PDF straight to DXF. Returns False if this input is not one.
+
+    Most architectural PDFs are CAD plots, not scans: the original geometry is still in the
+    file. Reconstructing it from pixels would throw away exact coordinates and then try to
+    guess them back.
+    """
+    if not args.input.lower().endswith(".pdf") or args.force_raster:
+        return False
+
+    try:
+        profile = pdf_vector.classify_pdf(args.input, page_index=max(0, args.page - 1))
+    except RuntimeError as e:
+        print(f"[!] {e}", file=sys.stderr)
+        return False
+
+    if not profile.is_vector:
+        print(f"[*] {os.path.basename(args.input)} is a raster scan "
+              f"({profile.vector_paths} vector paths) -- using the image pipeline.")
+        return False
+
+    print(f"[*] {os.path.basename(args.input)} is a vector CAD plot "
+          f"({profile.vector_paths} paths, {profile.page_size_mm[0]:.0f}x{profile.page_size_mm[1]:.0f} mm).")
+    print("    Converting geometry directly; no image reconstruction needed.")
+
+    scale = args.plot_scale or profile.plot_scale
+    if scale is None:
+        print("    [!] Plot scale unknown: the title block has no text layer. Output is in PAPER "
+              f"{unit.value}. Re-run with --plot-scale 50 (or whatever the title block says) for "
+              "real-world size.", file=sys.stderr)
+
+    out_dxf = os.path.splitext(args.output)[0] + ".dxf"
+    res = pdf_vector.convert(
+        args.input,
+        out_dxf,
+        page_index=max(0, args.page - 1),
+        plot_scale=scale,
+        unit=unit.value,
+    )
+
+    print("\n[+] Converted directly from vector PDF:")
+    print(f"    - Polylines: {res['polylines']}  Vertices: {res['vertices']}  Text: {res['texts']}")
+    if scale:
+        print(f"    - Plot scale 1:{scale}, output in {unit.value}")
+    print(f"    - DXF: {os.path.abspath(out_dxf)}")
+    return True
 
 
 def main():
@@ -38,6 +99,9 @@ def main():
         sys.exit(1)
 
     unit = UnitType(args.unit)
+
+    if convert_vector_pdf(args, unit):
+        return
     reconstructor = FloorPlanReconstructor(
         deskew=not args.no_deskew,
         target_unit=unit,

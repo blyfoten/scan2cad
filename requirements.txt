@@ -25,7 +25,9 @@ pytesseract>=0.3.10
 google-genai>=1.0.0
 openai>=1.30.0
 
-# PDF input. Also requires poppler on PATH.
+# PDF input. PyMuPDF renders and, for CAD plots, carries the vector geometry itself;
+# pdf2image is the poppler-based fallback and needs poppler on PATH.
+pymupdf>=1.24.0
 pdf2image>=1.16.0
 
 # Tests
