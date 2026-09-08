@@ -71,10 +71,22 @@ def convert_vector_pdf(args, unit: UnitType) -> bool:
     print("    Converting geometry directly; no image reconstruction needed.")
 
     scale = args.plot_scale or profile.plot_scale
+    scale_source = "--plot-scale" if args.plot_scale else ("text layer" if profile.plot_scale else None)
+
     if scale is None:
-        print("    [!] Plot scale unknown: the title block has no text layer. Output is in PAPER "
-              f"{unit.value}. Re-run with --plot-scale 50 (or whatever the title block says) for "
-              "real-world size.", file=sys.stderr)
+        # These title blocks plot their text as outlines, so the ratio is drawn geometry rather
+        # than characters. Reading it off the rendered sheet is the only reliable route, and it
+        # matters: this drawing set mixes 1:50 plans with 1:100 sheets and a 1:30 detail.
+        scale = pdf_vector.read_plot_scale_via_vision(args.input, page_index=max(0, args.page - 1))
+        if scale:
+            scale_source = "title block (vision)"
+
+    if scale is None:
+        print("    [!] Plot scale unknown: the title block has no text layer and could not be read. "
+              f"Output is in PAPER {unit.value}. Re-run with --plot-scale to get real-world size.",
+              file=sys.stderr)
+    else:
+        print(f"    Plot scale 1:{scale} (from {scale_source}).")
 
     if scale:
         span = pdf_vector.implied_building_size(args.input, scale, page_index=max(0, args.page - 1))

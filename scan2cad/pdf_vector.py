@@ -89,6 +89,68 @@ def detect_plot_scale(text: str) -> Optional[int]:
     return best
 
 
+def read_plot_scale_via_vision(
+    pdf_path: str,
+    page_index: int = 0,
+    cache_dir: Optional[str] = None,
+) -> Optional[int]:
+    """Reads the plot ratio off the rendered title block with one cached vision call.
+
+    These title blocks plot their text as vector outlines, so `SKALA 1:100` is drawn geometry
+    rather than characters and the text layer cannot supply it. Guessing instead is worse than
+    it sounds: one sheet set here mixes 1:50 plans with 1:100 sheets, and a wrong ratio scales
+    the whole drawing while still looking entirely reasonable.
+    """
+    try:
+        from scan2cad.ai_roi import AIRegionProposer
+    except ImportError:
+        return None
+
+    pymupdf = _require_pymupdf()
+    proposer = AIRegionProposer(cache_dir=cache_dir) if cache_dir else AIRegionProposer()
+
+    with pymupdf.open(pdf_path) as doc:
+        if doc.page_count == 0:
+            return None
+        page = doc[min(page_index, doc.page_count - 1)]
+        pix = page.get_pixmap(dpi=140)
+
+    import numpy as np
+    buf = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    image = buf[:, :, :3][:, :, ::-1].copy()   # RGB -> BGR
+
+    key = "scale_" + proposer.image_key(image)
+    cached = proposer.load_cached(key)
+    if cached is not None:
+        ratio = (cached.excluded_regions or [{}])[0].get("plot_scale")
+        return int(ratio) if ratio else None
+
+    if not proposer.is_available():
+        return None
+
+    prompt = ("This is an architectural drawing sheet. Find the title block and read the drawing "
+              "scale (Swedish 'SKALA', e.g. 1:50 or 1:100). Reply with STRICT JSON only: "
+              '{\"plot_scale\": <integer denominator>} , or {\"plot_scale\": null} if absent.')
+
+    try:
+        img_bytes = proposer._encode(image)
+        raw = proposer._call_gemini(img_bytes, prompt) or proposer._call_openai(img_bytes, prompt)
+    except Exception:
+        return None
+    if not raw:
+        return None
+
+    match = re.search(r'"plot_scale"\s*:\s*(\d{1,4})', raw)
+    ratio = int(match.group(1)) if match else None
+    if ratio is not None and not (10 <= ratio <= 1000):
+        ratio = None
+
+    from scan2cad.ai_roi import RegionProposals
+    proposer.store(key, RegionProposals(excluded_regions=[{"kind": "title_block",
+                                                          "plot_scale": ratio}], source="model"))
+    return ratio
+
+
 def classify_pdf(pdf_path: str, page_index: int = 0) -> PdfProfile:
     """Inspects a PDF page and reports whether it holds vector geometry or a raster scan."""
     pymupdf = _require_pymupdf()

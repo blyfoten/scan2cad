@@ -312,7 +312,7 @@ class AIRegionProposer:
             raise RuntimeError("could not encode image")
         return buf.tobytes()
 
-    def _call_gemini(self, img_bytes: bytes) -> Optional[str]:
+    def _call_gemini(self, img_bytes: bytes, prompt: Optional[str] = None) -> Optional[str]:
         if not self.gemini_api_key:
             return None
         from google import genai
@@ -325,7 +325,7 @@ class AIRegionProposer:
                     model=model_name,
                     contents=[
                         types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"),
-                        PROMPT,
+                        prompt or PROMPT,
                     ],
                 )
                 if response and response.text:
@@ -334,7 +334,7 @@ class AIRegionProposer:
                 continue
         return None
 
-    def _call_openai(self, img_bytes: bytes) -> Optional[str]:
+    def _call_openai(self, img_bytes: bytes, prompt: Optional[str] = None) -> Optional[str]:
         if not self.openai_api_key:
             return None
         from openai import OpenAI
@@ -348,7 +348,7 @@ class AIRegionProposer:
                     messages=[{
                         "role": "user",
                         "content": [
-                            {"type": "text", "text": PROMPT},
+                            {"type": "text", "text": prompt or PROMPT},
                             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
                         ],
                     }],
