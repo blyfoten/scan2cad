@@ -37,6 +37,13 @@ def parse_args():
         action="store_true",
         help="Rasterize a vector PDF and run the CV pipeline instead of converting directly",
     )
+    parser.add_argument(
+        "--calibrate",
+        metavar="MEASURED:ACTUAL",
+        help="Correct the plot ratio from one known dimension, e.g. --calibrate 5003.7888:5000. "
+             "Sheets plotted 'to fit' sit a fraction of a percent off nominal scale; one "
+             "measurement fixes the whole sheet, and usually the whole drawing set.",
+    )
     parser.add_argument("--page", type=int, default=1, help="PDF page to convert (1-based)")
     parser.add_argument("--svg-preview", help="Optional path to save an SVG vector visual preview")
     parser.add_argument("--png", help="Optional path to save a high-res PNG CAD rendering")
@@ -96,6 +103,20 @@ def convert_vector_pdf(args, unit: UnitType) -> bool:
                   f"scale (details are often 1:20, site plans 1:100+). Check its title block.",
                   file=sys.stderr)
 
+    calibration = 1.0
+    if args.calibrate:
+        try:
+            measured_s, actual_s = args.calibrate.split(":")
+            measured, actual = float(measured_s), float(actual_s)
+            if measured <= 0:
+                raise ValueError("measured value must be positive")
+            calibration = actual / measured
+        except ValueError as e:
+            print(f"Error: --calibrate must be MEASURED:ACTUAL, e.g. 5003.7888:5000 ({e})", file=sys.stderr)
+            sys.exit(1)
+        print(f"    Calibration {calibration:.8f} from {measured} -> {actual} "
+              f"({100 * (calibration - 1):+.4f}%)")
+
     out_dxf = os.path.splitext(args.output)[0] + ".dxf"
     res = pdf_vector.convert(
         args.input,
@@ -103,13 +124,15 @@ def convert_vector_pdf(args, unit: UnitType) -> bool:
         page_index=max(0, args.page - 1),
         plot_scale=scale,
         unit=unit.value,
+        calibration=calibration,
     )
 
     print("\n[+] Converted directly from vector PDF:")
     print(f"    - Polylines: {res['polylines']}  Vertices: {res['vertices']}  Text: {res['texts']}")
     if scale:
-        print(f"    - Plot scale 1:{scale}, output in {unit.value} "
-              f"(1 page mm = {scale} {unit.value if unit.value == 'mm' else 'real mm'})")
+        eff = res["effective_scale"]
+        note = f"1:{scale}" if calibration == 1.0 else f"1:{scale} calibrated to 1:{eff:.4f}"
+        print(f"    - Plot scale {note}, output in {unit.value}")
     print(f"    - DXF: {os.path.abspath(out_dxf)}")
     return True
 

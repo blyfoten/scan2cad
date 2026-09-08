@@ -131,3 +131,32 @@ def test_implied_building_size_flags_a_wrong_plot_scale(tmp_path):
 
     assert implied_building_size(pdf, 50) == pytest.approx(0.4 * 17.64, rel=0.05)   # ~7 m at 1:50
     assert implied_building_size(pdf, 20) == pytest.approx(0.4 * 7.06, rel=0.05)    # ~2.8 m at 1:20
+
+
+def test_calibration_corrects_a_plot_that_is_not_at_nominal_scale(tmp_path):
+    """Sheets plotted 'to fit' land a fraction of a percent off, invisible on paper.
+
+    The real corpus was plotted at 99.9241% of nominal, so a 5000 mm dimension converted at a
+    nominal 1:100 measured 5003.80. One measured dimension corrects the whole sheet.
+    """
+    pdf = _make_vector_pdf(str(tmp_path / "off.pdf"), width_pt=1684, height_pt=1191)
+
+    plain = convert(pdf, str(tmp_path / "plain.dxf"), plot_scale=100, unit="mm")
+    calibrated = convert(
+        pdf, str(tmp_path / "cal.dxf"), plot_scale=100, unit="mm",
+        calibration=5000.0 / 5003.7988,
+    )
+
+    assert calibrated["effective_scale"] == pytest.approx(99.92406, abs=1e-4)
+    ratio = calibrated["units_per_point"] / plain["units_per_point"]
+    assert ratio == pytest.approx(5000.0 / 5003.7988, rel=1e-9)
+
+    def span(path):
+        doc = ezdxf.readfile(path)
+        xs = [p[0] for e in doc.modelspace().query("LWPOLYLINE") for p in e.get_points("xy")]
+        return max(xs) - min(xs)
+
+    # Every coordinate scales by the same factor: calibration is a pure similarity transform.
+    assert span(str(tmp_path / "cal.dxf")) == pytest.approx(
+        span(str(tmp_path / "plain.dxf")) * 5000.0 / 5003.7988, rel=1e-9
+    )

@@ -283,6 +283,7 @@ def convert(
     unit: str = "mm",
     include_text: bool = True,
     min_segment_mm: float = 0.05,
+    calibration: float = 1.0,
 ) -> Dict[str, Any]:
     """Converts a vector PDF page to DXF at real-world scale.
 
@@ -301,7 +302,12 @@ def convert(
     # metres reads 1000x too small against its own dimension strings.
     unit_divisor = {"mm": 1.0, "cm": 10.0, "m": 1000.0}.get(unit, 1.0)
     # point -> paper mm -> real mm -> requested unit
-    factor = PT_TO_MM * scale_ratio / unit_divisor
+    #
+    # `calibration` absorbs the difference between the nominal plot ratio and the one the sheet
+    # was actually plotted at. A drawing plotted "to fit" lands a fraction of a percent off, which
+    # is invisible on paper and shows up as a 5000 mm dimension measuring 5003.8. Measure one
+    # known dimension in the output and pass true/measured; the whole sheet then lands exactly.
+    factor = PT_TO_MM * scale_ratio * calibration / unit_divisor
 
     doc = ezdxf.new("R2018", setup=True)
     msp = doc.modelspace()
@@ -362,6 +368,8 @@ def convert(
         "output": output_path,
         "profile": profile,
         "plot_scale": scale_ratio,
+        "calibration": calibration,
+        "effective_scale": scale_ratio * calibration,
         "unit": unit,
         "units_per_point": factor,
         **stats,
