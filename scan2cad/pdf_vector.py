@@ -120,6 +120,39 @@ def classify_pdf(pdf_path: str, page_index: int = 0) -> PdfProfile:
     return profile
 
 
+
+def implied_building_size(pdf_path: str, plot_scale: int, page_index: int = 0) -> Optional[float]:
+    """Longest straight run in the drawing area, in metres at the given plot scale.
+
+    A blanket plot scale is a trap: a set of sheets for one house usually mixes a 1:50 plan with
+    1:20 details and 1:100 site plans. If the longest wall on a "1:50" sheet comes out at 4 m,
+    the ratio is wrong, and every measurement taken from the DXF will be wrong with it.
+    """
+    pymupdf = _require_pymupdf()
+    with pymupdf.open(pdf_path) as doc:
+        if doc.page_count == 0:
+            return None
+        page = doc[min(page_index, doc.page_count - 1)]
+        width, height = page.rect.width, page.rect.height
+        longest = 0.0
+        for path in page.get_drawings():
+            for item in path.get("items", []):
+                if item[0] != "l":
+                    continue
+                a, b = item[1], item[2]
+                # Ignore the sheet frame and title block: only the drawing area is informative.
+                if not (0.03 * width < min(a.x, b.x) and max(a.x, b.x) < 0.72 * width):
+                    continue
+                if not (0.03 * height < min(a.y, b.y) and max(a.y, b.y) < 0.85 * height):
+                    continue
+                dx, dy = abs(b.x - a.x), abs(b.y - a.y)
+                if dx < 0.4 or dy < 0.4:
+                    longest = max(longest, dx, dy)
+    if longest <= 0:
+        return None
+    return longest * PT_TO_MM * plot_scale / 1000.0
+
+
 def _flatten_cubic(p0, p1, p2, p3, steps: int = BEZIER_STEPS) -> List[Tuple[float, float]]:
     pts = []
     for i in range(1, steps + 1):
@@ -185,7 +218,7 @@ def convert(
     output_path: str,
     page_index: int = 0,
     plot_scale: Optional[int] = None,
-    unit: str = "m",
+    unit: str = "mm",
     include_text: bool = True,
     min_segment_mm: float = 0.05,
 ) -> Dict[str, Any]:
@@ -202,7 +235,9 @@ def convert(
     if scale_ratio is None:
         scale_ratio = 1  # paper-size output; the caller can rescale once the ratio is known
 
-    unit_divisor = {"mm": 1.0, "cm": 10.0, "m": 1000.0}.get(unit, 1000.0)
+    # Millimetres by default: architectural CAD is drawn in mm, and a drawing handed over in
+    # metres reads 1000x too small against its own dimension strings.
+    unit_divisor = {"mm": 1.0, "cm": 10.0, "m": 1000.0}.get(unit, 1.0)
     # point -> paper mm -> real mm -> requested unit
     factor = PT_TO_MM * scale_ratio / unit_divisor
 
@@ -213,7 +248,7 @@ def convert(
             doc.layers.new(name=layer, dxfattribs={"color": colour})
 
     # Stamp the drawing units so CAD software opens it at the right size rather than assuming.
-    doc.units = {"mm": ezdxf.units.MM, "cm": ezdxf.units.CM, "m": ezdxf.units.M}.get(unit, ezdxf.units.M)
+    doc.units = {"mm": ezdxf.units.MM, "cm": ezdxf.units.CM, "m": ezdxf.units.M}.get(unit, ezdxf.units.MM)
 
     stats = {"polylines": 0, "vertices": 0, "texts": 0}
     min_segment = min_segment_mm * scale_ratio / unit_divisor

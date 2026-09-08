@@ -16,7 +16,9 @@ def parse_args():
     parser.add_argument("-i", "--input", required=True, help="Path to input scanned drawing image or PDF")
     parser.add_argument("-o", "--output", required=True, help="Path to output CAD file (.dwg or .dxf)")
     parser.add_argument(
-        "-u", "--unit", default="m", choices=["m", "mm", "cm", "ft", "in"], help="Target CAD measurement units"
+        "-u", "--unit", default=None, choices=["m", "mm", "cm", "ft", "in"],
+        help="Target CAD units. Defaults to mm for vector-PDF conversion (the architectural CAD "
+             "convention) and m for the image pipeline."
     )
     parser.add_argument("--no-deskew", action="store_true", help="Disable automatic de-skewing")
     parser.add_argument(
@@ -74,6 +76,14 @@ def convert_vector_pdf(args, unit: UnitType) -> bool:
               f"{unit.value}. Re-run with --plot-scale 50 (or whatever the title block says) for "
               "real-world size.", file=sys.stderr)
 
+    if scale:
+        span = pdf_vector.implied_building_size(args.input, scale, page_index=max(0, args.page - 1))
+        if span is not None and not (6.0 <= span <= 30.0):
+            print(f"    [!] At 1:{scale} the longest run in the drawing measures {span:.1f} m, which is "
+                  f"not a plausible building dimension. This sheet is probably at a different "
+                  f"scale (details are often 1:20, site plans 1:100+). Check its title block.",
+                  file=sys.stderr)
+
     out_dxf = os.path.splitext(args.output)[0] + ".dxf"
     res = pdf_vector.convert(
         args.input,
@@ -86,7 +96,8 @@ def convert_vector_pdf(args, unit: UnitType) -> bool:
     print("\n[+] Converted directly from vector PDF:")
     print(f"    - Polylines: {res['polylines']}  Vertices: {res['vertices']}  Text: {res['texts']}")
     if scale:
-        print(f"    - Plot scale 1:{scale}, output in {unit.value}")
+        print(f"    - Plot scale 1:{scale}, output in {unit.value} "
+              f"(1 page mm = {scale} {unit.value if unit.value == 'mm' else 'real mm'})")
     print(f"    - DXF: {os.path.abspath(out_dxf)}")
     return True
 
@@ -98,7 +109,8 @@ def main():
         print(f"Error: Input file '{args.input}' not found.", file=sys.stderr)
         sys.exit(1)
 
-    unit = UnitType(args.unit)
+    is_pdf = args.input.lower().endswith(".pdf")
+    unit = UnitType(args.unit) if args.unit else (UnitType.MILLIMETERS if is_pdf else UnitType.METERS)
 
     if convert_vector_pdf(args, unit):
         return

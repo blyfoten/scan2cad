@@ -99,3 +99,35 @@ def test_convert_flips_y_into_cad_orientation(tmp_path):
     ys = [p[1] for e in dxf.modelspace().query("LWPOLYLINE") for p in e.get_points("xy")]
     # The line drawn near the PDF top must end up near the CAD top, not the bottom.
     assert max(ys) == pytest.approx((100 - 10) * PT_TO_MM, rel=0.02)
+
+
+def test_convert_defaults_to_millimetres(tmp_path):
+    """Architectural CAD is drawn in mm; a drawing handed over in metres reads 1000x too small."""
+    pdf = _make_vector_pdf(str(tmp_path / "mm.pdf"), width_pt=1684, height_pt=1191)
+    out = str(tmp_path / "mm.dxf")
+
+    res = convert(pdf, out, plot_scale=50)          # no unit given
+
+    assert res["unit"] == "mm"
+    assert res["units_per_point"] == pytest.approx(PT_TO_MM * 50)
+    doc = ezdxf.readfile(out)
+    assert doc.units == ezdxf.units.MM
+    xs = [p[0] for e in doc.modelspace().query("LWPOLYLINE") for p in e.get_points("xy")]
+    # A 594mm A2 sheet at 1:50 spans 29.7 m, i.e. ~29700 mm.
+    assert max(xs) == pytest.approx(29_000, rel=0.05)
+
+
+def test_implied_building_size_flags_a_wrong_plot_scale(tmp_path):
+    """A sheet set for one house mixes 1:50 plans with 1:20 details; a blanket ratio is a trap."""
+    from scan2cad.pdf_vector import implied_building_size
+
+    # One 400pt run inside the drawing area: 141mm of paper.
+    doc = pymupdf.open()
+    page = doc.new_page(width=1684, height=1191)
+    page.draw_line(pymupdf.Point(100, 200), pymupdf.Point(500, 200))
+    pdf = str(tmp_path / "detail.pdf")
+    doc.save(pdf)
+    doc.close()
+
+    assert implied_building_size(pdf, 50) == pytest.approx(0.4 * 17.64, rel=0.05)   # ~7 m at 1:50
+    assert implied_building_size(pdf, 20) == pytest.approx(0.4 * 7.06, rel=0.05)    # ~2.8 m at 1:20
