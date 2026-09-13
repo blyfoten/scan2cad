@@ -34,6 +34,16 @@ from scan2cad.ai_roi import (
 )
 from scan2cad.sdf_vectorizer import SDFVectorizer
 from scan2cad.semantic_layerizer import SemanticLayerizer
+from scan2cad import constraints
+
+# Real-world millimetres per unit of whatever the scale was reported in.
+_MM_PER_UNIT = {
+    UnitType.METERS: 1000.0,
+    UnitType.MILLIMETERS: 1.0,
+    UnitType.CENTIMETERS: 10.0,
+    UnitType.FEET: 304.8,
+    UnitType.INCHES: 25.4,
+}
 
 
 class FloorPlanReconstructor:
@@ -49,7 +59,11 @@ class FloorPlanReconstructor:
         collinear_gap_max_px: float = 35.0,
         use_ai: bool = True,
         use_ai_regions: bool = True,
+        regularize: bool = True,
     ):
+        # Connectivity pruning, the axis solve and coordinate snapping. On by default because
+        # without them the output traces furniture and reports 204 m2 rooms in a 29 m2 house.
+        self.regularize = regularize
         self.use_ai = use_ai
         # Region proposals are cached per image, so they stay reproducible and cost one call
         # per drawing. Independent of use_ai, which controls the crop/rotate step.
@@ -231,6 +245,35 @@ class FloorPlanReconstructor:
         walls = sdf_res["walls"]
         rooms = sdf_res["rooms"]
 
+        # Architectural cleanup. Up to here the vectorizer has been reading strokes; these three
+        # steps apply what is known about buildings rather than about ink, and the CLI, the UI
+        # and the library all reach them because they are on this path rather than beside it.
+        constraint_meta: Dict[str, Any] = {"applied": False}
+        if self.regularize and walls:
+            mm_per_px = scale_info.units_per_pixel * _MM_PER_UNIT.get(scale_info.unit, 1000.0)
+            if mm_per_px > 0:
+                kept, dropped = constraints.prune_isolated(walls, mm_per_px)
+                # Refuse a prune that would gut the drawing: a badly estimated scale makes the
+                # join tolerance meaningless, and losing the plan is worse than keeping furniture.
+                if len(kept) >= max(4, int(0.35 * len(walls))):
+                    walls = kept
+                else:
+                    dropped = []
+
+                walls, _axes, solve_report = constraints.solve(walls, mm_per_unit=mm_per_px)
+                walls = constraints.snap_thicknesses(walls, mm_per_px)
+                walls = constraints.snap_lengths(walls, mm_per_px)
+
+                # Rooms follow from the cleaned walls; the ones the vectorizer found were
+                # enclosed by furniture as often as by walls.
+                rooms = self.sdf_vectorizer.graph_engine.extract_rooms(walls, scale_info, (h, w))
+
+                constraint_meta = {
+                    "applied": True,
+                    "walls_discarded_as_isolated": len(dropped),
+                    "solve": solve_report.to_dict(),
+                }
+
         # Windows and Openings
         doors = det.get("doors", [])
         windows = self.detector.detect_windows(
@@ -275,6 +318,7 @@ class FloorPlanReconstructor:
                     "interior_walls": len(layer_meta["interior_walls"]),
                 },
                 "ai_meta": ai_meta,
+                "constraints": constraint_meta,
             },
         )
 

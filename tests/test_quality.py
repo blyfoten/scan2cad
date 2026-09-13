@@ -264,3 +264,123 @@ def test_an_assumed_scale_is_not_measured_against():
     assert "assumed" in quality.grid_conformance(plan).detail["reason"]
     # Junction closure is pixel geometry and needs no scale, so it still reports.
     assert quality.junction_closure(plan).available
+
+
+# -- architectural cleanup ------------------------------------------------------------------
+
+
+def test_furniture_that_touches_nothing_is_not_a_wall():
+    """A bed and a sofa are closed rectangles sitting inside a room; walls form a network.
+
+    No stroke-width threshold separates them on a drawing that uses one pen weight for both,
+    which is why the villa reconstruction traced the bed while missing real walls.
+    """
+    from scan2cad import constraints
+
+    network = [
+        make_wall(1, 0, 0, 1000, 0),
+        make_wall(2, 1000, 0, 1000, 800),
+        make_wall(3, 1000, 800, 0, 800),
+        make_wall(4, 0, 800, 0, 0),
+        make_wall(5, 500, 0, 500, 800),
+    ]
+    bed = [
+        make_wall(6, 200, 200, 400, 200),
+        make_wall(7, 400, 200, 400, 400),
+        make_wall(8, 400, 400, 200, 400),
+        make_wall(9, 200, 400, 200, 200),
+    ]
+    kept, dropped = constraints.prune_isolated(network + bed, mm_per_unit=10.0)
+
+    assert len(kept) == 5
+    assert {w.id for w in dropped} == {"W6", "W7", "W8", "W9"}
+
+
+def test_a_detached_outbuilding_survives_pruning():
+    """Keeping only the largest component would delete a garage drawn apart from the house."""
+    from scan2cad import constraints
+
+    house = [make_wall(i, 0, 0, 1000, 0) for i in range(1, 2)] + [
+        make_wall(2, 1000, 0, 1000, 800),
+        make_wall(3, 1000, 800, 0, 800),
+        make_wall(4, 0, 800, 0, 0),
+    ]
+    garage = [
+        make_wall(5, 2000, 0, 2600, 0),
+        make_wall(6, 2600, 0, 2600, 500),
+        make_wall(7, 2600, 500, 2000, 500),
+        make_wall(8, 2000, 500, 2000, 0),
+    ]
+    kept, dropped = constraints.prune_isolated(house + garage, mm_per_unit=10.0)
+
+    assert len(kept) == 8
+    assert dropped == []
+
+
+def test_wall_thicknesses_snap_to_buildable_values():
+    """A measured 181.3 mm is a 170 mm wall read through a raster, not a wall anybody built."""
+    from scan2cad import constraints
+
+    walls = [make_wall(1, 0, 0, 600, 0, thickness_mm=181.3),
+             make_wall(2, 600, 0, 600, 400, thickness_mm=118.0)]
+    snapped = constraints.snap_thicknesses(walls, mm_per_unit=10.0)
+
+    assert [round(w.thickness * 1000) for w in snapped] == [170, 120]
+    # And the exterior/interior split follows the corrected thickness.
+    assert [w.wall_type.value for w in snapped] == ["INTERIOR", "INTERIOR"]
+
+
+def test_an_unbuildable_thickness_is_left_alone_rather_than_invented():
+    from scan2cad import constraints
+
+    walls = [make_wall(1, 0, 0, 600, 0, thickness_mm=900.0)]
+    snapped = constraints.snap_thicknesses(walls, mm_per_unit=10.0)
+    assert round(snapped[0].thickness * 1000) == 900
+
+
+def test_coordinates_snap_to_a_ten_millimetre_grid():
+    from scan2cad import constraints
+
+    walls = [make_wall(1, 0, 0, 300.2754, 0)]
+    snapped = constraints.snap_lengths(walls, mm_per_unit=10.0, quantum_mm=10.0)
+    # 300.2754 px at 10 mm/px is 3002.754 mm, which should read 3000.
+    assert snapped[0].centerline.end.x * 10.0 == pytest.approx(3000.0, abs=0.01)
+
+
+def test_a_scale_implying_a_ninety_metre_villa_is_refused():
+    """Room area labels read as lengths gave two readings 7x apart and a 90 m house."""
+    from scan2cad.models import DimensionAnnotation
+    from scan2cad.scale_dimension import ScaleAndDimensionAnalyzer
+
+    analyzer = ScaleAndDimensionAnalyzer()
+    bogus = [
+        DimensionAnnotation(id="D1", text="19,7m", value=19.7, unit=UnitType.METERS,
+                            start_point=Point2D(0, 0), end_point=Point2D(31.3, 0),
+                            text_position=Point2D(15, 5)),
+        DimensionAnnotation(id="D2", text="1,8m", value=1.8, unit=UnitType.METERS,
+                            start_point=Point2D(0, 0), end_point=Point2D(20.0, 0),
+                            text_position=Point2D(10, 5)),
+    ]
+    scale = analyzer.estimate_scale(bogus, (943, 1000))
+
+    assert scale.source != "AUTO_OCR"
+    assert 3.0 <= scale.units_per_pixel * 1000 <= 80.0
+
+
+def test_agreeing_dimension_readings_are_still_trusted():
+    from scan2cad.models import DimensionAnnotation
+    from scan2cad.scale_dimension import ScaleAndDimensionAnalyzer
+
+    analyzer = ScaleAndDimensionAnalyzer()
+    good = [
+        DimensionAnnotation(id="D1", text="6000", value=6.0, unit=UnitType.METERS,
+                            start_point=Point2D(0, 0), end_point=Point2D(300, 0),
+                            text_position=Point2D(150, 5)),
+        DimensionAnnotation(id="D2", text="4000", value=4.0, unit=UnitType.METERS,
+                            start_point=Point2D(0, 0), end_point=Point2D(200, 0),
+                            text_position=Point2D(100, 5)),
+    ]
+    scale = analyzer.estimate_scale(good, (943, 1000))
+
+    assert scale.source == "AUTO_OCR"
+    assert scale.units_per_pixel == pytest.approx(0.02)

@@ -29,7 +29,7 @@ from enum import Enum
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from scan2cad import standards
-from scan2cad.models import LineSegment, Point2D, Wall
+from scan2cad.models import LineSegment, Point2D, Wall, WallType
 
 
 class Provenance(str, Enum):
@@ -84,6 +84,167 @@ class SolveReport:
             "median_snap_residual_mm": round(self.median_snap_residual_mm, 2),
             "notes": self.notes,
         }
+
+
+def prune_isolated(
+    walls: Sequence[Wall],
+    mm_per_unit: float,
+    join_tolerance_mm: float = 250.0,
+    keep_fraction: float = 0.40,
+) -> Tuple[List[Wall], List[Wall]]:
+    """Keeps the connected wall network and discards what merely looks like walls.
+
+    This is the architectural fact the vectorizer does not know: a wall is part of a network. It
+    meets other walls, and together they enclose the building. A bed, a sofa, a kitchen island
+    and a dining table are closed rectangles that touch nothing -- drawn at a similar pen weight,
+    indistinguishable stroke by stroke, and obvious the moment connectivity is considered.
+
+    On the villa sheet the reconstruction traced the bed, the sofa and the dining chairs as walls
+    while missing real ones, and no threshold on stroke width separates them: the drawing uses
+    the same weight for both. Connectivity does, in one step and with nothing to tune.
+
+    Size alone cannot decide it: a large bed and a small detached garage have similar total
+    wall length. Position can. Furniture sits *inside* the building footprint; an outbuilding
+    sits beside it. So a small component is discarded only when it lies within the footprint of
+    the largest one, and a detached structure outside that footprint is kept whatever its size.
+
+    Returns (kept, discarded).
+    """
+    if not walls:
+        return [], []
+
+    tolerance = join_tolerance_mm / mm_per_unit if mm_per_unit > 0 else 20.0
+
+    # Union-find over walls that touch. Segment proximity rather than endpoint equality: a
+    # T-junction meets the middle of its partner, not its end.
+    parent = list(range(len(walls)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(i: int, j: int) -> None:
+        ri, rj = find(i), find(j)
+        if ri != rj:
+            parent[rj] = ri
+
+    for i, wall in enumerate(walls):
+        for j in range(i + 1, len(walls)):
+            other = walls[j]
+            if (other.centerline.distance_to_point(wall.centerline.start) <= tolerance
+                    or other.centerline.distance_to_point(wall.centerline.end) <= tolerance
+                    or wall.centerline.distance_to_point(other.centerline.start) <= tolerance
+                    or wall.centerline.distance_to_point(other.centerline.end) <= tolerance):
+                union(i, j)
+
+    components: Dict[int, List[int]] = {}
+    for i in range(len(walls)):
+        components.setdefault(find(i), []).append(i)
+
+    lengths = {root: sum(walls[i].centerline.length for i in members)
+               for root, members in components.items()}
+
+    def bounds(members: Sequence[int]) -> Tuple[float, float, float, float]:
+        xs = [v for i in members for v in (walls[i].centerline.start.x, walls[i].centerline.end.x)]
+        ys = [v for i in members for v in (walls[i].centerline.start.y, walls[i].centerline.end.y)]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    main_root = max(lengths, key=lambda r: lengths[r])
+    largest = lengths[main_root]
+    mx0, my0, mx1, my1 = bounds(components[main_root])
+
+    kept: List[Wall] = []
+    discarded: List[Wall] = []
+    for root, members in components.items():
+        if root == main_root or lengths[root] >= keep_fraction * largest:
+            kept.extend(walls[i] for i in members)
+            continue
+
+        x0, y0, x1, y1 = bounds(members)
+        inside = (x0 >= mx0 - tolerance and y0 >= my0 - tolerance
+                  and x1 <= mx1 + tolerance and y1 <= my1 + tolerance)
+        target = discarded if inside else kept
+        target.extend(walls[i] for i in members)
+
+    return kept, discarded
+
+
+def snap_lengths(
+    walls: Sequence[Wall],
+    mm_per_unit: float,
+    quantum_mm: float = 10.0,
+) -> List[Wall]:
+    """Rounds every wall endpoint to the nearest `quantum_mm` of building.
+
+    The last step, after the axes are solved, so it tidies coordinates that are already
+    consistent rather than pulling apart ones that agree. A drawing that reads 3002.754 is not
+    more accurate than one that reads 3000 -- the extra digits are noise from the raster, and
+    they make the DXF unpleasant to work with in a way that is out of all proportion to their
+    size.
+    """
+    if mm_per_unit <= 0 or quantum_mm <= 0:
+        return list(walls)
+
+    quantum = quantum_mm / mm_per_unit
+
+    def snap(value: float) -> float:
+        return round(value / quantum) * quantum
+
+    snapped: List[Wall] = []
+    for wall in walls:
+        line = wall.centerline
+        rebuilt = Wall(
+            id=wall.id,
+            centerline=LineSegment(Point2D(snap(line.start.x), snap(line.start.y)),
+                                   Point2D(snap(line.end.x), snap(line.end.y))),
+            thickness=wall.thickness,
+            thickness_px=wall.thickness_px,
+            wall_type=wall.wall_type,
+        )
+        rebuilt.generate_boundary()
+        snapped.append(rebuilt)
+    return snapped
+
+
+def snap_thicknesses(
+    walls: Sequence[Wall],
+    mm_per_unit: float,
+    tolerance_mm: float = 45.0,
+) -> List[Wall]:
+    """Rounds each wall to the nearest thickness a Swedish wall is actually built at.
+
+    Walls come in a small set of thicknesses because they are built from standard studs and
+    boards, so a measured 181.3 mm is a 170 mm wall read through a raster, not a wall anybody
+    built. Snapping is also what makes the wall *boundary* land on round numbers -- the faces
+    sit at the centreline plus half the thickness, so an unsnapped thickness leaves every
+    polygon corner ragged however carefully the centreline was solved.
+
+    A measurement further than `tolerance_mm` from any standard value is left alone. It is more
+    likely to be two walls read as one, or a wall abutting furniture, than a wall of an unheard-of
+    thickness -- and either way inventing a thickness for it would hide the problem.
+    """
+    if mm_per_unit <= 0:
+        return list(walls)
+
+    snapped: List[Wall] = []
+    for wall in walls:
+        thickness_mm = wall.thickness_px * mm_per_unit
+        result = standards.snap_to_set(thickness_mm, standards.WALL_THICKNESS_MM, tolerance_mm)
+        corrected_mm = result.corrected
+
+        rebuilt = Wall(
+            id=wall.id,
+            centerline=wall.centerline,
+            thickness=corrected_mm / 1000.0,
+            thickness_px=corrected_mm / mm_per_unit,
+            wall_type=(WallType.EXTERIOR if corrected_mm >= standards.EXTERIOR_THRESHOLD_MM
+                       else WallType.INTERIOR),
+        )
+        rebuilt.generate_boundary()
+        snapped.append(rebuilt)
+    return snapped
 
 
 def _cluster(values: Sequence[Tuple[int, float]], tolerance: float) -> List[List[Tuple[int, float]]]:

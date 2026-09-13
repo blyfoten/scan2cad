@@ -46,6 +46,12 @@ class ScaleAndDimensionAnalyzer:
         r"(?:^|\s)(?P<ft>\d{1,3})['’]\s*(?:(?P<inch>\d{1,2}(?:\.\d+)?|\d+/\d+)[\"”]?)?",
         re.IGNORECASE,
     )
+    # A scale is only believable if it implies a building of a believable size, and readings
+    # taken from the same sheet have to agree with one another.
+    MIN_PLAN_SPAN_M = 3.0
+    MAX_PLAN_SPAN_M = 80.0
+    AGREEMENT_FRACTION = 0.25
+
     # Scale bar / scale ratio: e.g., 1:100, 1:50, 1/100
     SCALE_RATIO_PATTERN = re.compile(
         r"scale\s*[:=]?\s*1\s*[:/]\s*(?P<ratio>\d{2,4})",
@@ -219,7 +225,19 @@ class ScaleAndDimensionAnalyzer:
         dimensions: List[DimensionAnnotation],
         image_shape: Tuple[int, int],
     ) -> ScaleInfo:
-        """Estimates real-world scale (meters per pixel) from detected dimension annotations."""
+        """Estimates real-world scale (metres per pixel) from detected dimension annotations.
+
+        Readings have to agree with each other and imply a building of a believable size before
+        any of them is trusted. Neither test is academic. On the villa sheet OCR read the room
+        *area* labels -- "6,8m2" comes back as "6,8m" once the superscript is lost -- associated
+        them with whatever short line lay nearest, and produced two readings 7x apart: 630 and
+        90 mm per pixel. Taking the median of those gave a 90 metre villa, and every wall
+        thickness, room area and coordinate downstream inherited the error while looking
+        perfectly reasonable.
+        """
+        h, w = image_shape
+        span_px = max(h, w)
+
         if dimensions:
             scales = []
             for dim in dimensions:
@@ -229,23 +247,31 @@ class ScaleAndDimensionAnalyzer:
                     # Sanity check: typical architectural floor plan is 10m to 50m wide across 1000-4000px
                     # so 1px is typically between 0.002m and 0.05m
                     if 0.001 <= m_per_px <= 0.1:
-                        scales.append((m_per_px, dim))
+                        # And the sheet as a whole has to come out the size of a building.
+                        implied_m = m_per_px * span_px
+                        if self.MIN_PLAN_SPAN_M <= implied_m <= self.MAX_PLAN_SPAN_M:
+                            scales.append((m_per_px, dim))
 
             if scales:
-                # Use median scale for robustness against OCR misreads
                 scales.sort(key=lambda x: x[0])
                 median_scale, best_dim = scales[len(scales) // 2]
-                return ScaleInfo(
-                    units_per_pixel=median_scale,
-                    unit=UnitType.METERS,
-                    source="AUTO_OCR",
-                    reference_dimension=best_dim,
-                    confidence=0.9,
-                )
+
+                # Readings that disagree wildly are not measuring the same thing, and one of
+                # them is not a dimension at all. Require most of them to sit near the median.
+                agreeing = [s for s, _ in scales
+                            if abs(s - median_scale) <= self.AGREEMENT_FRACTION * median_scale]
+                if len(scales) == 1 or len(agreeing) >= max(2, len(scales) // 2):
+                    return ScaleInfo(
+                        units_per_pixel=median_scale,
+                        unit=UnitType.METERS,
+                        source="AUTO_OCR",
+                        reference_dimension=best_dim,
+                        # One unsupported reading is a guess, not a measurement.
+                        confidence=0.9 if len(agreeing) >= 2 else 0.4,
+                    )
 
         # Fallback estimation based on typical residential building size (e.g. 15 meters width across drawing)
-        h, w = image_shape
-        max_dim = max(h, w)
+        max_dim = span_px
         estimated_m_per_px = 15.0 / (max_dim * 0.75)  # Assume plan occupies 75% of image width
 
         return ScaleInfo(
