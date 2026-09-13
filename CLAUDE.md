@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 All commands assume the repo root as cwd.
 
 ```bash
-pytest -q                                        # full suite (~56s, 86 tests, all passing)
+pytest -q                                        # full suite (~47s, 117 tests, all passing)
 pytest tests/test_pipeline.py -v                 # one file
 pytest tests/test_pipeline.py::test_full_reconstruction_pipeline -v   # one test
 
@@ -64,9 +64,16 @@ Stage order in `reconstruct()`:
    snapping), `PlanarGraphEngine` (networkx cycle basis over wall endpoints → closed room polygons).
    Wall thickness comes from the distance field, and `thickness >= 0.18 m` is what makes a wall
    EXTERIOR.
-6. **`semantic_layerizer.SemanticLayerizer`** — re-applies the exterior/interior threshold and buckets
+6. **`constraints`** (when `regularize=True`, the default) — the architectural cleanup, and the
+   only stage that reasons about buildings rather than about ink. `prune_isolated` keeps the
+   connected wall network and drops what merely looks like walls; `solve` clusters centrelines
+   onto shared axes, snaps axis *spacings* to the 100 mm module and extends wall ends to
+   crossing axes that actually carry a wall; `snap_thicknesses` rounds to a buildable thickness;
+   `snap_lengths` rounds coordinates to 10 mm. Rooms are then re-extracted from the cleaned
+   walls. Reported under `metadata["constraints"]`.
+7. **`semantic_layerizer.SemanticLayerizer`** — re-applies the exterior/interior threshold and buckets
    entities; currently only feeds counts into `metadata["layer_summary"]`.
-7. **`cad_exporter.CADExporter`** — builds the ezdxf R2018 document. This is where the image→CAD
+8. **`cad_exporter.CADExporter`** — builds the ezdxf R2018 document. This is where the image→CAD
    coordinate flip happens (`_transform_point`: Y is inverted because raster Y grows downward and CAD
    Y grows up, and px are multiplied by `units_per_pixel`). `export()` writes `.dxf`, tries DWG
    conversion, and renders `.png` / `.jpg` / `_comparison.jpg`.
@@ -88,6 +95,19 @@ Stage order in `reconstruct()`:
 - `scan2cad/config.json` (tuned hyperparameters) is written by `--auto-tune` and read by the
   benchmark runner only — the CLI, UI, and library API do **not** read it; they take constructor
   kwargs.
+- `constraints.solve` is reached from **two** places that are easy to confuse: `pipeline.py`
+  (what the CLI, the UI and the library run) and `observation.assemble` (what
+  `backend_compare` and the tests run). It was written into the second only, so for a while
+  every drawing anyone actually produced was untouched by it. Changing one does not change the
+  other — check which path your change is on.
+- `ScaleAndDimensionAnalyzer.parse_dimension_string` is **deliberately strict**: it matches a
+  string that is entirely a dimension and refuses everything else. Loosening it looks harmless
+  and is not. It used to read "VP 860" as 8.6 m and a bare "9" as a nine metre wall, and every
+  false reading became an input to the scale estimate.
+- Wall face pairing in `PdfVectorBackend` is on for the scale vote and **off** for wall geometry
+  (`emit_wall_pairs=False`). Paired centrelines score 20.3 against 41.9 for the faces, because
+  the pairing matches too many short fragments. It is right in principle; the implementation has
+  not earned its place yet.
 
 ### Optional dependencies degrade silently
 
@@ -218,6 +238,31 @@ One measured surprise now that a real reference exists: `optimizer.DEFAULT_PARAM
 `FloorPlanReconstructor`'s own constructor defaults (18 and 10): mean 30.04 against 39.57.
 Those harness defaults were never validated against anything. `--auto-tune` can now settle
 this honestly; until it does, the constructor defaults are the better starting point.
+
+## Scale, and why it is the hardest part
+
+Nothing else matters if the scale is wrong: it is invisible in the drawing and makes every
+measurement taken from it wrong. Two findings from the corpus, both counter-intuitive:
+
+- **No sheet in the corpus carries a dimension string in its text layer.** Across eleven vector
+  PDFs there is not one bare millimetre number; most have between zero and four text spans in
+  total, because the dimension text is plotted as vector outlines. Plans to read dimensions and
+  turn them into constraints have to reckon with that first.
+- **OCR reads room *area* labels as lengths.** "6,8m²" comes back as "6,8m" once the superscript
+  is lost, gets associated with whatever short line lies nearest, and becomes a 6.8 m dimension.
+  On the villa sheet two such readings, seven times apart, made the building 90 m wide.
+
+So `estimate_scale` requires readings to agree with one another *and* to imply a building
+between 3 and 80 m, and reports a single unsupported reading at confidence 0.4 rather than 0.9.
+`PdfVectorBackend` recovers the plot ratio a different way entirely — see
+`perception.vote_plot_scale`: a PDF point is exactly 1/72 inch, so the paper width of a wall is
+exact, and only one plot ratio turns the measured wall thicknesses into thicknesses a Swedish
+wall is actually built at. Cross-checked against implied building size, it recovers 1:100 on
+eight of ten sheets with no OCR and no model.
+
+A scale that was assumed rather than measured must not be used as if it were measured.
+`observation.assemble` switches to frame-relative pixel tolerances and skips the module solve
+when `scale_source` starts with `FALLBACK`, and `quality` declines every millimetre metric.
 
 ## Conventions
 
