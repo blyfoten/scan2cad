@@ -49,3 +49,7 @@ scan2cad/ui/temp_sessions/
 
 # Cached AI region proposals (regenerate by deleting; one call per drawing)
 .roi_cache/
+
+# Cached vision-model perception responses (regenerate by deleting; one call per sheet,
+# keyed by image hash and PROMPT_VERSION so a prompt change invalidates them)
+.perception_cache/

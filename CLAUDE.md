@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 All commands assume the repo root as cwd.
 
 ```bash
-pytest -q                                        # full suite (~33s, 23 tests, all passing)
+pytest -q                                        # full suite (~56s, 86 tests, all passing)
 pytest tests/test_pipeline.py -v                 # one file
 pytest tests/test_pipeline.py::test_full_reconstruction_pipeline -v   # one test
 
@@ -21,6 +21,9 @@ python -m scan2cad.self_improvement.runner               # + AI critic (billed A
 python -m scan2cad.self_improvement.runner --eval-gt     # + score against ground truth (the only real reference)
 python -m scan2cad.self_improvement.runner --auto-tune   # + hyperparameter search, writes scan2cad/config.json
 python -m scan2cad.self_improvement.runner --ai-preprocess   # opt into AI crop/rotate (makes runs non-comparable)
+
+python -m scan2cad.self_improvement.backend_compare                      # cv vs pdf_vector, reference-free scoring
+python -m scan2cad.self_improvement.backend_compare --backends model     # + one cached vision call per sheet (billed once)
 ```
 
 Benchmark runs are deterministic by default: AI preprocessing is off, because it re-crops and
@@ -108,6 +111,61 @@ training cutoffs. Call sites: `ai_analyzer.py`, `ai_precision_reconstructor.py`,
 
 Pass `use_ai=False` to `FloorPlanReconstructor` for deterministic, offline behavior — the tests all
 do this, and so should any repro you write.
+
+## Perception backends and reference-free quality
+
+Two newer modules sit beside the pipeline rather than inside it, added to answer one question
+empirically: is a frontier vision model now better at reading a sheet than the geometry code?
+
+`scan2cad/observation.py` is the seam. An `ObservationSet` is what a backend *saw* -- classified
+strokes with their drawn width, text with parsed millimetre values, symbol boxes -- and
+deliberately not a floor plan: nothing is joined, snapped or regularised. `assemble()` turns one
+into `FloorPlanData` and is shared by every backend, so a score difference is a perception
+difference and nothing else. That function is also where an axis/constraint solver belongs; it
+currently reuses `ManhattanContourRegularizer` + `PlanarGraphEngine`, which snap locally and
+pairwise and do **not** make coordinates exact.
+
+`scan2cad/perception.py` holds three backends behind that seam:
+
+- `CVBackend` -- preprocessing, wall-mask solidification and the SDF medial axis, stopped before
+  assembly. Shallower than `FloorPlanReconstructor` on purpose.
+- `PdfVectorBackend` -- the original CAD paths still inside a plotted PDF, with real pen weights
+  and real characters. Where it applies it should win outright. It knows `mm_per_pixel` exactly,
+  and when the title block does not give the plot ratio it infers one from a dimension string and
+  snaps it to `standards.PLOT_SCALES`, declining rather than guessing if nothing lands within 15%.
+- `ModelBackend` -- one vision call returning wall centrelines, dimensions, symbols and room
+  names. Tries `gpt-6-astra` first. Responses are cached on disk by image hash and prompt
+  version, so a corpus run costs one call per sheet once and is free and reproducible after.
+
+`python -m scan2cad.self_improvement.backend_compare --backends cv,pdf_vector` runs them over
+`examples/input/` and writes `backend_comparison.{json,md}`. A backend must never raise: an
+empty `ObservationSet` with a reason in `meta` is a result, and `PdfVectorBackend` declining a
+raster scan is correct behaviour, which is why per-backend means are taken over handled sheets
+with the coverage figure beside them.
+
+`scan2cad/quality.py` scores a `FloorPlanData` with no reference at all, so it runs on all 17
+corpus sheets rather than the 6 with ground truth: `junction_closure` (do walls actually meet),
+`room_closure`, `dimension_agreement` (does geometry match the strings on the sheet),
+`grid_conformance` (do axis *spacings* land on the 100 mm module -- spacings, because the sheet
+origin is an arbitrary image corner), `thickness_conformance`. `MetricEvaluator` cannot see any
+of these: pixel overlap is indifferent to whether two walls share a corner.
+
+Two properties of that module are load-bearing and easy to undo by accident:
+
+- **A metric with no evidence returns `available=False` and is excluded from the aggregate**,
+  never scored 1.0. The weights renormalise over what was measurable, and `coverage` says how
+  much that was.
+- **Every tolerance is capped.** They all grow with millimetres per pixel, so on a sheet whose
+  scale is wrong they would grow until they match anything -- the first corpus run returned 1.00
+  for `grid_conformance` and `thickness_conformance` on a sheet scaled 10x out, its best scores
+  on its worst drawing. Past `MAX_GRID_TOLERANCE_FRACTION`, `MAX_THICKNESS_TOLERANCE_MM` and
+  `MAX_DIMENSION_TOLERANCE_MM` the metric declines instead. `observation.MIN/MAX_SHEET_SPAN_MM`
+  guards the same failure upstream by rejecting a scale implying a 434 m building.
+
+`scan2cad/standards.py` holds the Swedish conventions these lean on -- 100 mm module, wall
+thicknesses, door modulmått, plot ratios, room vocabulary, BH90 layer names. They are priors, not
+rules: `snap_to_set` reports a residual and a `matched` flag, and an unmatched measurement comes
+back untouched. Snapping a measurement that was never close fabricates geometry.
 
 ## Self-improvement subsystem
 
