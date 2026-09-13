@@ -14,6 +14,7 @@ import pytest
 
 from scan2cad.models import Point2D
 from scan2cad.observation import ObsClass, ObservedSegment, ObservedText
+from scan2cad import standards
 from scan2cad.perception import BACKENDS, CVBackend, ModelBackend, PdfVectorBackend
 
 
@@ -212,3 +213,75 @@ def test_plot_scale_inference_needs_more_than_one_dimension():
                               width_px=0.2, obs_class=ObsClass.DIMENSION_LINE)
     text = ObservedText(text="3000", position=Point2D(50, 5), value_mm=3000.0)
     assert PdfVectorBackend._infer_plot_scale([segment], [text]) is None
+
+
+# -- wall face geometry ---------------------------------------------------------------------
+
+
+def _face(x0, y0, x1, y1, width=0.7):
+    return ObservedSegment(p0=Point2D(x0, y0), p1=Point2D(x1, y1),
+                           width_px=width, obs_class=ObsClass.WALL)
+
+
+def test_collinear_faces_are_rejoined_across_bucket_boundaries():
+    """The path reader emits a segment per polyline vertex, so one face arrives in pieces.
+
+    Bucketing the offset by rounding splits a line wherever it straddles a bucket edge -- the
+    regression this pins -- so the pieces must be clustered, not rounded.
+    """
+    from scan2cad.perception import merge_collinear_faces
+
+    pieces = [_face(0, 10.04, 50, 10.04), _face(50, 10.06, 100, 10.06),
+              _face(100, 10.05, 150, 10.05)]
+    merged = merge_collinear_faces(pieces)
+
+    assert len(merged) == 1
+    assert merged[0].length_px == pytest.approx(150.0)
+
+
+def test_a_real_opening_is_not_bridged_when_rejoining_faces():
+    from scan2cad.perception import merge_collinear_faces
+
+    # A doorway is far wider than drafting fragmentation, so the gap has to survive.
+    merged = merge_collinear_faces([_face(0, 10, 50, 10), _face(75, 10, 150, 10)])
+    assert len(merged) == 2
+
+
+def test_wall_faces_pair_into_a_centreline_with_measured_thickness():
+    from scan2cad.perception import pair_wall_faces
+
+    faces = [_face(0, 100, 200, 100), _face(0, 105, 200, 105)]
+    pairs, unpaired = pair_wall_faces(faces)
+
+    assert len(pairs) == 1 and not unpaired
+    assert pairs[0].thickness == pytest.approx(5.0)
+    assert pairs[0].p0.y == pytest.approx(102.5)      # centreline, not either face
+
+
+def test_a_face_is_consumed_by_only_one_partner():
+    """Without consumption a run of parallel walls chains into a cascade of false pairs."""
+    from scan2cad.perception import pair_wall_faces
+
+    faces = [_face(0, 100, 200, 100), _face(0, 105, 200, 105), _face(0, 110, 200, 110)]
+    pairs, unpaired = pair_wall_faces(faces)
+
+    assert len(pairs) == 1
+    assert len(unpaired) == 1
+
+
+def test_plot_scale_is_recovered_from_wall_thicknesses_alone():
+    """No dimension string exists anywhere in the corpus text layer, so the walls are the
+    reference: only one ratio turns the measured gaps into thicknesses a wall is built at."""
+    from scan2cad.perception import vote_plot_scale
+    from scan2cad.pdf_vector import PT_TO_MM
+
+    # 120 and 250 mm walls as plotted at 1:100, in points.
+    thicknesses = [120.0 / (PT_TO_MM * 100)] * 8 + [250.0 / (PT_TO_MM * 100)] * 4
+    ranked = vote_plot_scale(thicknesses, standards.PLOT_SCALES)
+
+    assert ranked[0][0] == 100
+    assert ranked[0][1] == pytest.approx(1.0)
+    # 1:50 puts every wall within tolerance too -- 60 mm sits 10 mm from the 70 mm partition --
+    # so it ties on hit count and is separated only by landing less exactly.
+    assert ranked[1][1] == pytest.approx(1.0)
+    assert ranked[1][0] != 100

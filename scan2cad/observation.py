@@ -204,6 +204,12 @@ class ObservationSet:
     plan_region: Optional[Tuple[float, float, float, float]] = None
     excluded_regions: List[Tuple[float, float, float, float]] = field(default_factory=list)
     mm_per_pixel: Optional[float] = None
+    # True when coordinates are exact rather than quantised to a sampling grid. A vector PDF
+    # carries the numbers the CAD program wrote; a raster render carries pixel centres. It
+    # decides whether a measurement tolerance needs a quantisation term at all -- and at 1:100
+    # one PDF point is 35 mm of building, so charging exact geometry two units of "noise" made
+    # every millimetre metric decline as unmeasurable.
+    exact_coordinates: bool = False
     source: str = "unknown"
     meta: Dict[str, Any] = field(default_factory=dict)
 
@@ -226,6 +232,7 @@ class ObservationSet:
             "plan_region": list(self.plan_region) if self.plan_region else None,
             "excluded_regions": [list(b) for b in self.excluded_regions],
             "mm_per_pixel": self.mm_per_pixel,
+            "exact_coordinates": self.exact_coordinates,
             "source": self.source,
             "meta": self.meta,
         }
@@ -242,6 +249,7 @@ class ObservationSet:
             plan_region=tuple(region) if region and len(region) == 4 else None,
             excluded_regions=[tuple(b) for b in data.get("excluded_regions", []) or [] if len(b) == 4],
             mm_per_pixel=data.get("mm_per_pixel"),
+            exact_coordinates=bool(data.get("exact_coordinates", False)),
             source=data.get("source", "cache"),
             meta=data.get("meta", {}) or {},
         )
@@ -288,6 +296,13 @@ MAX_SHEET_SPAN_MM = 200_000.0
 # Stand-in thickness for a backend that cannot measure one. The median Swedish interior
 # partition, chosen only so that rooms can be rasterised and junction tolerances have a scale.
 NOMINAL_WALL_MM = 120.0
+
+# Assembly tolerances as real building dimensions. Converted into the observation frame with
+# whatever that frame's millimetres-per-unit turns out to be, so the same numbers behave the
+# same way on a 3500 px raster render and a 1683 pt PDF page.
+MIN_WALL_LEN_MM = 300.0        # shorter than this is a jamb or a stub, not a wall run
+ENDPOINT_SNAP_MM = 150.0       # roughly one wall thickness: the width of a real junction
+COLLINEAR_GAP_MAX_MM = 300.0   # a doorway gap in an otherwise continuous wall
 
 
 def _fallback_scale(obs: ObservationSet) -> Tuple[float, str]:
@@ -348,11 +363,17 @@ def _host_segment(
 def assemble(
     obs: ObservationSet,
     orthogonal_snap_deg: float = 10.0,
-    endpoint_snap_dist_px: float = 20.0,
-    collinear_gap_max_px: float = 35.0,
-    min_wall_len_px: float = 18.0,
+    endpoint_snap_mm: float = ENDPOINT_SNAP_MM,
+    collinear_gap_max_mm: float = COLLINEAR_GAP_MAX_MM,
+    min_wall_len_mm: float = MIN_WALL_LEN_MM,
 ) -> FloorPlanData:
     """Turns observations into a floor plan, identically for every backend.
+
+    Tolerances are in millimetres of building, not units of whatever frame the backend happened
+    to use. That distinction is not pedantic: a raster render is in pixels at roughly 10 mm each,
+    while a vector PDF is in points at roughly 35 mm each at 1:100, so one set of numeric
+    constants means two very different things. Carrying the old pixel constants into the PDF
+    frame made the endpoint snap 2000 mm wide and merged 1831 walls down to 24.
 
     This is where a constraint solver belongs. Today it reuses the pipeline's existing Manhattan
     regularisation and planar-graph room extraction, which snap endpoints pairwise and locally --
@@ -371,6 +392,10 @@ def assemble(
         confidence=0.95 if scale_source == "BACKEND" else 0.5,
     )
 
+    min_wall_len_px = min_wall_len_mm / mm_px if mm_px > 0 else 18.0
+    endpoint_snap_dist_px = endpoint_snap_mm / mm_px if mm_px > 0 else 20.0
+    collinear_gap_max_px = collinear_gap_max_mm / mm_px if mm_px > 0 else 35.0
+
     wall_observations = [s for s in obs.of_class(ObsClass.WALL) if s.length_px >= min_wall_len_px]
 
     # A backend that cannot measure wall thickness gets a nominal one, so that rooms can still
@@ -385,6 +410,9 @@ def assemble(
         orthogonal_tolerance_deg=orthogonal_snap_deg,
         snap_distance_px=endpoint_snap_dist_px,
         collinear_max_gap_px=collinear_gap_max_px,
+        # Without this the regulariser keeps its own 15-unit default, which is 530 mm in a PDF
+        # point frame and silently discards most of the drawing.
+        min_wall_len_px=min_wall_len_px,
     )
     raw_segments = [s.as_line() for s in wall_observations]
     thickness_map = {
@@ -414,6 +442,16 @@ def assemble(
         wall.generate_boundary()
         walls.append(wall)
 
+    # Solve the coordinates onto a consistent axis grid. Until this point every wall carries its
+    # own measured floats, so collinearity and junctions are only ever approximate; afterwards
+    # walls on one line share one coordinate exactly and corners meet exactly.
+    solve_report = None
+    if walls:
+        from scan2cad import constraints
+
+        walls, _axes, report = constraints.solve(walls, mm_per_unit=mm_px)
+        solve_report = report.to_dict()
+
     rooms: List[Room] = []
     if walls and obs.height > 0 and obs.width > 0:
         rooms = PlanarGraphEngine().extract_rooms(walls, scale, (obs.height, obs.width))
@@ -436,6 +474,13 @@ def assemble(
             "scale_source": scale_source,
             # Read by `quality.thickness_conformance`, which declines to score a nominal value.
             "wall_thickness_measured": thickness_known,
+            "exact_coordinates": obs.exact_coordinates,
+            "constraint_solve": solve_report,
+            "assembly_tolerances_px": {
+                "min_wall_len": round(min_wall_len_px, 2),
+                "endpoint_snap": round(endpoint_snap_dist_px, 2),
+                "collinear_gap": round(collinear_gap_max_px, 2),
+            },
             "backend_meta": obs.meta,
         },
     )

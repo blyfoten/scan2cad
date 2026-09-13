@@ -21,8 +21,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import re
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -36,6 +38,7 @@ from scan2cad.observation import (
     PerceptionBackend,
 )
 from scan2cad.models import Point2D
+from scan2cad import standards
 
 
 
@@ -44,6 +47,232 @@ def _polyline_to_segments(points: Sequence[Tuple[float, float]]) -> List[Tuple[P
     for a, b in zip(points, points[1:]):
         out.append((Point2D(float(a[0]), float(a[1])), Point2D(float(b[0]), float(b[1]))))
     return out
+
+
+# -- wall face pairing ----------------------------------------------------------------------
+
+# The perpendicular gap between two wall faces, in the observation frame's own units. On a
+# plotted PDF these are points, and a 120 mm wall spans 3.4 pt at 1:100 and 1.4 pt at 1:250 --
+# so the window has to stay wide, and the scale vote below is what narrows it afterwards.
+MIN_FACE_GAP = 0.8
+MAX_FACE_GAP = 50.0
+FACE_ORTHOGONAL_TOL_DEG = 2.0
+MIN_FACE_OVERLAP_FRAC = 0.5
+
+
+@dataclass
+class WallPair:
+    """Two faces of one wall, reduced to the centreline between them."""
+
+    p0: Point2D
+    p1: Point2D
+    thickness: float
+    faces: Tuple[int, int]
+
+
+def _orientation_groups(
+    segments: Sequence[ObservedSegment],
+    orthogonal_tol_deg: float,
+) -> Tuple[List[int], List[int]]:
+    """Splits segment indices into near-horizontal and near-vertical."""
+    horizontal: List[int] = []
+    vertical: List[int] = []
+    for index, segment in enumerate(segments):
+        dx = abs(segment.p1.x - segment.p0.x)
+        dy = abs(segment.p1.y - segment.p0.y)
+        if dx < 1e-9 and dy < 1e-9:
+            continue
+        angle = math.degrees(math.atan2(dy, dx))
+        if angle <= orthogonal_tol_deg:
+            horizontal.append(index)
+        elif angle >= 90.0 - orthogonal_tol_deg:
+            vertical.append(index)
+    return horizontal, vertical
+
+
+def merge_collinear_faces(
+    segments: Sequence[ObservedSegment],
+    offset_tol: float = 0.3,
+    gap_tol: float = 2.0,
+    orthogonal_tol_deg: float = FACE_ORTHOGONAL_TOL_DEG,
+) -> List[ObservedSegment]:
+    """Rejoins wall faces that the path reader chopped into per-vertex pieces.
+
+    A wall face is one polyline in the PDF, but `_polylines_from_path` emits a segment per
+    vertex pair, so a six metre face arrives as dozens of fragments. Pairing those against each
+    other matches fragment to fragment and yields centrelines with a median length of 83 mm --
+    which then fail every length filter downstream, taking 1831 candidate walls down to 45.
+
+    `gap_tol` stays small on purpose. Drafting fragmentation leaves gaps of a fraction of a
+    point; a doorway is an order of magnitude wider and must survive as a gap, because the
+    opening is real.
+    """
+    merged: List[ObservedSegment] = []
+    horizontal, vertical = _orientation_groups(segments, orthogonal_tol_deg)
+
+    for group, is_horizontal in ((horizontal, True), (vertical, False)):
+        if is_horizontal:
+            def offset(i): return (segments[i].p0.y + segments[i].p1.y) / 2.0
+            def lo(i): return min(segments[i].p0.x, segments[i].p1.x)
+            def hi(i): return max(segments[i].p0.x, segments[i].p1.x)
+        else:
+            def offset(i): return (segments[i].p0.x + segments[i].p1.x) / 2.0
+            def lo(i): return min(segments[i].p0.y, segments[i].p1.y)
+            def hi(i): return max(segments[i].p0.y, segments[i].p1.y)
+
+        # Cluster into lines first, then merge along each line. Rounding the offset into buckets
+        # instead splits a line whenever it straddles a bucket edge -- two pieces at 10.04 and
+        # 10.06 land either side of it and never join, which left most faces fragmented and most
+        # pairs 83 mm long.
+        lines: List[List[int]] = []
+        for index in sorted(group, key=offset):
+            if lines and offset(index) - offset(lines[-1][-1]) <= offset_tol:
+                lines[-1].append(index)
+            else:
+                lines.append([index])
+
+        for line in lines:
+            centre = sum(offset(i) for i in line) / len(line)
+            run_start = run_end = None
+            width = 0.0
+
+            def flush():
+                if run_start is None:
+                    return
+                p0, p1 = ((Point2D(run_start, centre), Point2D(run_end, centre)) if is_horizontal
+                          else (Point2D(centre, run_start), Point2D(centre, run_end)))
+                merged.append(ObservedSegment(p0=p0, p1=p1, width_px=width,
+                                              obs_class=ObsClass.WALL, confidence=0.9))
+
+            for index in sorted(line, key=lo):
+                start, end = lo(index), hi(index)
+                if run_start is None:
+                    run_start, run_end, width = start, end, segments[index].width_px
+                    continue
+                # A negative gap means the pieces overlap, which is still one face.
+                if start - run_end <= gap_tol:
+                    run_end = max(run_end, end)
+                    width = max(width, segments[index].width_px)
+                else:
+                    flush()
+                    run_start, run_end, width = start, end, segments[index].width_px
+            flush()
+
+    return merged
+
+
+def pair_wall_faces(
+    segments: Sequence[ObservedSegment],
+    min_gap: float = MIN_FACE_GAP,
+    max_gap: float = MAX_FACE_GAP,
+    orthogonal_tol_deg: float = FACE_ORTHOGONAL_TOL_DEG,
+    min_overlap_frac: float = MIN_FACE_OVERLAP_FRAC,
+) -> Tuple[List[WallPair], List[int]]:
+    """Matches opposite faces of each wall and returns centrelines with measured thickness.
+
+    A wall on an architectural drawing is two parallel lines. Treating each of them as a wall
+    puts a centreline down each *face* rather than down the wall, doubles the wall count, and
+    leaves thickness unknown -- which is why `thickness_conformance` could not be measured on a
+    single vector sheet. This is the same correction commit 6b33a50 made for the raster path,
+    applied where the geometry is exact.
+
+    Only the nearest partner is taken. A wall has two faces, so once a face is matched it is
+    consumed; without that, a run of parallel walls chains into a cascade of false pairs.
+
+    Returns (pairs, unpaired_indices).
+    """
+    horizontal, vertical = _orientation_groups(segments, orthogonal_tol_deg)
+
+    pairs: List[WallPair] = []
+    consumed: set = set()
+
+    for group, horizontal_axis in ((horizontal, True), (vertical, False)):
+        if horizontal_axis:
+            def offset(i): return (segments[i].p0.y + segments[i].p1.y) / 2.0
+            def lo(i): return min(segments[i].p0.x, segments[i].p1.x)
+            def hi(i): return max(segments[i].p0.x, segments[i].p1.x)
+        else:
+            def offset(i): return (segments[i].p0.x + segments[i].p1.x) / 2.0
+            def lo(i): return min(segments[i].p0.y, segments[i].p1.y)
+            def hi(i): return max(segments[i].p0.y, segments[i].p1.y)
+
+        # Sorting by the cross-axis turns an O(n^2) search into a short forward scan: once the
+        # gap exceeds max_gap every later segment is further still.
+        ordered = sorted(group, key=offset)
+        rank = {index: position for position, index in enumerate(ordered)}
+
+        # Long faces choose first. A wall face is consumed once matched, so letting a stray
+        # fragment claim a six metre face leaves the real partner unmatched and yields a
+        # centreline as long as the fragment -- which is how the median came out at 83 mm.
+        for i in sorted(group, key=lambda idx: -(hi(idx) - lo(idx))):
+            if i in consumed:
+                continue
+            position = rank[i]
+            base = offset(i)
+            for j in ordered[position + 1:]:
+                gap = offset(j) - base
+                if gap < min_gap:
+                    continue
+                if gap > max_gap:
+                    break
+                if j in consumed:
+                    continue
+                overlap = min(hi(i), hi(j)) - max(lo(i), lo(j))
+                shorter = min(hi(i) - lo(i), hi(j) - lo(j))
+                if shorter <= 0 or overlap / shorter < min_overlap_frac:
+                    continue
+
+                # The centreline spans only the stretch where both faces are present.
+                start, end = max(lo(i), lo(j)), min(hi(i), hi(j))
+                centre = base + gap / 2.0
+                if horizontal_axis:
+                    p0, p1 = Point2D(start, centre), Point2D(end, centre)
+                else:
+                    p0, p1 = Point2D(centre, start), Point2D(centre, end)
+
+                pairs.append(WallPair(p0=p0, p1=p1, thickness=gap, faces=(i, j)))
+                consumed.update((i, j))
+                break
+
+    unpaired = [i for i in (horizontal + vertical) if i not in consumed]
+    return pairs, unpaired
+
+
+def vote_plot_scale(
+    thicknesses_pt: Sequence[float],
+    candidates: Sequence[int],
+    tolerance_mm: float = 15.0,
+) -> List[Tuple[int, float]]:
+    """Scores each candidate plot ratio by how many wall thicknesses it makes standard.
+
+    The drawing does not say what it is plotted at, but it does say how thick its walls are --
+    in paper millimetres, exactly, because a PDF point is 1/72 inch. Only one ratio turns that
+    distribution into thicknesses a Swedish wall is actually built at. This recovers the scale
+    with no dimension string, no OCR and no model, which matters because not one sheet in the
+    corpus carries a dimension string in its text layer.
+
+    Ties are broken on how *closely* the thicknesses land, not just how many land. The standard
+    set is dense enough that neighbouring ratios can both put every wall within tolerance --
+    120 mm at 1:100 is a standard thickness, and so is the 60 mm it becomes at 1:50, which sits
+    10 mm from the 70 mm partition. Counting hits alone leaves that decided by sort order.
+
+    Returns (ratio, score) sorted best first.
+    """
+    from scan2cad import pdf_vector
+
+    scored: List[Tuple[int, float, float]] = []
+    for ratio in candidates:
+        millimetres = [g * pdf_vector.PT_TO_MM * ratio for g in thicknesses_pt]
+        if not millimetres:
+            continue
+        snaps = [standards.snap_to_set(v, standards.WALL_THICKNESS_MM, tolerance_mm)
+                 for v in millimetres]
+        hits = [s for s in snaps if s.matched]
+        fit = sum(s.residual for s in hits) / len(hits) if hits else float("inf")
+        scored.append((ratio, len(hits) / len(millimetres), fit))
+
+    scored.sort(key=lambda item: (-item[1], item[2]))
+    return [(ratio, score) for ratio, score, _ in scored]
 
 
 # -- 1. computer vision --------------------------------------------------------------------
@@ -216,9 +445,22 @@ class PdfVectorBackend(PerceptionBackend):
 
     name = "pdf_vector"
 
-    def __init__(self, plot_scale: Optional[int] = None, use_vision_for_scale: bool = False):
+    def __init__(
+        self,
+        plot_scale: Optional[int] = None,
+        use_vision_for_scale: bool = False,
+        emit_wall_pairs: bool = False,
+    ):
         self.plot_scale = plot_scale
         self.use_vision_for_scale = use_vision_for_scale
+        # Face pairing is always run, because the thickness distribution is what recovers the
+        # plot scale. This only decides whether the *walls* handed downstream are the paired
+        # centrelines or the faces themselves, and the corpus settles it: faces score 41.9 with
+        # junction closure 0.57, paired centrelines 20.3 with 0.12. Pairing is right in
+        # principle -- a centreline down the wall, with its real thickness -- but this
+        # implementation matches too many short fragments, so each centreline spans only the
+        # overlap between two faces and the corners never meet. Off until it earns its place.
+        self.emit_wall_pairs = emit_wall_pairs
 
     def accepts(self, path: str) -> bool:
         return path.lower().endswith(".pdf")
@@ -263,22 +505,52 @@ class PdfVectorBackend(PerceptionBackend):
                         raw.append((p0, p1, stroke_width))
 
             threshold, source = self._weight_threshold(raw)
+            faces: List[ObservedSegment] = []
             for p0, p1, stroke_width in raw:
-                obs_class = ObsClass.WALL if stroke_width >= threshold else ObsClass.DIMENSION_LINE
-                segments.append(
-                    # thickness_px stays None: a pen weight is not a wall thickness. Recovering
-                    # the real thickness here means pairing the two parallel strokes that make up
-                    # each wall and measuring the gap -- very tractable on exact vector geometry,
-                    # and the obvious next thing this backend should learn to do.
-                    ObservedSegment(p0=p0, p1=p1, width_px=max(stroke_width, 0.1),
-                                    obs_class=obs_class, confidence=0.9)
-                )
+                entry = ObservedSegment(p0=p0, p1=p1, width_px=max(stroke_width, 0.1),
+                                        obs_class=ObsClass.WALL, confidence=0.9)
+                if stroke_width >= threshold:
+                    faces.append(entry)
+                else:
+                    entry.obs_class = ObsClass.DIMENSION_LINE
+                    segments.append(entry)
 
             texts = self._read_text(page, None)
 
+        # Rejoin each face before pairing: the path reader emits a segment per polyline vertex,
+        # so a six metre wall face arrives as dozens of pieces.
+        faces = merge_collinear_faces(faces)
+
+        # Collapse each pair of wall faces into the centreline between them. Emitting the faces
+        # themselves would put a wall down each side of every wall and leave thickness unknown.
+        pairs, unpaired = pair_wall_faces(faces)
+
+        if self.emit_wall_pairs:
+            for pair in pairs:
+                segments.append(
+                    ObservedSegment(p0=pair.p0, p1=pair.p1,
+                                    width_px=faces[pair.faces[0]].width_px,
+                                    obs_class=ObsClass.WALL, confidence=0.9,
+                                    thickness_px=pair.thickness)
+                )
+            for index in unpaired:
+                # A heavy stroke with no opposite face is more often a detail line, a section
+                # cut or a symbol outline than a wall. Left UNKNOWN rather than promoted: a
+                # wrongly promoted stroke becomes a wall nothing downstream can remove.
+                leftover = faces[index]
+                leftover.obs_class = ObsClass.UNKNOWN
+                segments.append(leftover)
+        else:
+            # Faces as walls: thickness stays unknown, so the thickness metric declines and
+            # exterior/interior cannot be told apart -- but the geometry is the long runs the
+            # draughtsman drew rather than the short overlaps between them.
+            segments.extend(faces)
+
         if plot_scale is None:
-            plot_scale = self._infer_plot_scale(segments, texts)
-            scale_source = "inferred from dimensions" if plot_scale else None
+            plot_scale, vote_detail = self._vote_plot_scale(pairs)
+            scale_source = "wall thickness vote" if plot_scale else None
+        else:
+            vote_detail = {}
 
         mm_px = pdf_vector.PT_TO_MM * plot_scale if plot_scale else None
 
@@ -288,6 +560,8 @@ class PdfVectorBackend(PerceptionBackend):
             segments=segments,
             texts=texts,
             mm_per_pixel=mm_px,
+            # PDF path coordinates are the numbers the CAD program wrote, not pixel centres.
+            exact_coordinates=True,
             source=self.name,
             meta={
                 "profile": profile.describe(),
@@ -296,9 +570,66 @@ class PdfVectorBackend(PerceptionBackend):
                 "scale_known": mm_px is not None,
                 "pen_weight_threshold_pt": round(float(threshold), 4),
                 "pen_weight_threshold_source": source,
-                "wall_thickness_measured": False,
+                "wall_faces": len(faces),
+                "wall_pairs": len(pairs),
+                "unpaired_heavy_strokes": len(unpaired),
+                "wall_thickness_measured": bool(pairs) and self.emit_wall_pairs,
+                "emit_wall_pairs": self.emit_wall_pairs,
+                **vote_detail,
             },
         )
+
+    # A building's longest wall run. Below this the ratio is too fine and the "building" is a
+    # detail; above it, too coarse. Both bounds are generous -- the point is to reject a ratio
+    # that is out by a factor of two or more, not to second-guess a plausible one.
+    MIN_PLAN_SPAN_M = 3.0
+    MAX_PLAN_SPAN_M = 120.0
+    MIN_VOTE_SCORE = 0.45
+    MIN_VOTE_PAIRS = 20
+
+    @classmethod
+    def _vote_plot_scale(cls, pairs: Sequence["WallPair"]) -> Tuple[Optional[int], Dict[str, Any]]:
+        """Recovers the plot ratio from the wall thickness distribution, sanity-checked by size.
+
+        Two independent signals, and they have to agree. The vote asks which ratio makes the
+        measured wall thicknesses land on thicknesses a Swedish wall is built at. The span check
+        asks whether the resulting building is a plausible size. A ratio that wins the vote but
+        implies a four metre house is rejected in favour of the next candidate that passes both.
+
+        This exists because the text-layer route does not: no sheet in the corpus carries a
+        single dimension string, so there is nothing to read a scale from. The walls themselves
+        turn out to be the reference.
+        """
+        from scan2cad import pdf_vector
+
+        if len(pairs) < cls.MIN_VOTE_PAIRS:
+            return None, {"plot_scale_vote": f"only {len(pairs)} wall pairs"}
+
+        thicknesses = [p.thickness for p in pairs]
+        ranked = vote_plot_scale(thicknesses, standards.PLOT_SCALES)
+
+        xs = [v for p in pairs for v in (p.p0.x, p.p1.x)]
+        ys = [v for p in pairs for v in (p.p0.y, p.p1.y)]
+        span_pt = max(max(xs) - min(xs), max(ys) - min(ys))
+
+        rejected: List[str] = []
+        for ratio, score in ranked:
+            if score < cls.MIN_VOTE_SCORE:
+                rejected.append(f"1:{ratio} score {score:.2f} below floor")
+                continue
+            span_m = span_pt * pdf_vector.PT_TO_MM * ratio / 1000.0
+            if not (cls.MIN_PLAN_SPAN_M <= span_m <= cls.MAX_PLAN_SPAN_M):
+                rejected.append(f"1:{ratio} implies a {span_m:.1f} m plan")
+                continue
+            return ratio, {
+                "plot_scale_vote": f"1:{ratio} at {score:.2f}",
+                "plot_scale_runner_up": (f"1:{ranked[1][0]} at {ranked[1][1]:.2f}"
+                                         if len(ranked) > 1 else None),
+                "plot_scale_rejected": rejected or None,
+                "plan_span_m": round(span_m, 1),
+            }
+
+        return None, {"plot_scale_vote": "no candidate passed", "plot_scale_rejected": rejected}
 
     @staticmethod
     def _infer_plot_scale(

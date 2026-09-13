@@ -320,7 +320,7 @@ def dimension_agreement(plan: FloorPlanData, tolerance_mm: Optional[float] = Non
 
     if tolerance_mm is None:
         # Ten millimetres, or two pixels of measurement noise, whichever is larger.
-        tolerance_mm = max(10.0, 2.0 * mm_px)
+        tolerance_mm = max(10.0, _quantisation_mm(plan))
     if tolerance_mm > MAX_DIMENSION_TOLERANCE_MM:
         return Metric.unavailable(
             "dimension_agreement",
@@ -359,6 +359,18 @@ def dimension_agreement(plan: FloorPlanData, tolerance_mm: Optional[float] = Non
             "self_referential": self_referential,
         },
     )
+
+
+def _quantisation_mm(plan: FloorPlanData) -> float:
+    """Measurement noise from the coordinate frame, in millimetres.
+
+    Zero for a backend whose coordinates are exact. A raster render quantises to pixel centres
+    and earns a couple of units of slack; a vector PDF does not, and giving it that slack at
+    35 mm per point made every millimetre metric decline as unmeasurable.
+    """
+    if plan.metadata.get("exact_coordinates"):
+        return 0.0
+    return 2.0 * mm_per_pixel(plan)
 
 
 def _scale_is_fabricated(plan: FloorPlanData) -> bool:
@@ -406,7 +418,7 @@ def grid_conformance(plan: FloorPlanData, grid_mm: float = standards.MODULE_MM) 
 
     # Half a module would match everything; a tenth is tight enough to mean something, but never
     # tighter than the measurement noise of a couple of pixels.
-    tolerance_mm = max(grid_mm * 0.1, 2.0 * mm_px)
+    tolerance_mm = max(grid_mm * 0.1, _quantisation_mm(plan))
     if tolerance_mm > grid_mm * MAX_GRID_TOLERANCE_FRACTION:
         return Metric.unavailable(
             "grid_conformance",
@@ -470,7 +482,7 @@ def thickness_conformance(plan: FloorPlanData) -> Metric:
     if not thicknesses_mm:
         return Metric.unavailable("thickness_conformance", "no wall thicknesses recorded")
 
-    tolerance_mm = max(20.0, 1.5 * mm_px)
+    tolerance_mm = max(20.0, 0.75 * _quantisation_mm(plan))
     if tolerance_mm > MAX_THICKNESS_TOLERANCE_MM:
         return Metric.unavailable(
             "thickness_conformance",

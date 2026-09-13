@@ -55,10 +55,32 @@ class ScaleAndDimensionAnalyzer:
     def __init__(self, default_units: UnitType = UnitType.METERS):
         self.default_units = default_units
 
+    # A dimension annotation is its own text run: the number, optionally a unit, nothing else.
+    # Matching a number *inside* a longer string is what turned the component codes on the
+    # corpus sheets into dimensions -- "VP 860" became 8.6 m, "ST 6" became 6 m, "GVF 13"
+    # became 13 m -- and those false readings then drove the scale estimate.
+    STRICT_METRIC = re.compile(
+        r"^(?P<val>\d{1,5}(?:[.,]\d{1,3})?)\s*(?P<unit>mm|cm|m)?$",
+        re.IGNORECASE,
+    )
+    # Swedish component codes, which look like dimensions and are not: door and window
+    # modulmatt such as "10/21", "10/21-15", "11/15 F". They do carry real sizes, but they
+    # describe a component rather than annotating a distance, so they are not dimensions.
+    MODULMATT_CODE = re.compile(r"^\d{1,2}\s*/\s*\d{1,2}\b")
+
     def parse_dimension_string(self, text: str) -> Optional[Tuple[float, UnitType]]:
-        """Parses a text string and extracts numeric value and unit."""
+        """Parses a text string that is *entirely* a dimension, or returns None.
+
+        Strict by design. A permissive parser is worse than no parser here: every false reading
+        becomes a hard constraint on the geometry and an input to the scale estimate, and a
+        wrong scale is invisible in the drawing while making every measurement taken from it
+        wrong. Refusing an ambiguous string costs one dimension; accepting it corrupts the sheet.
+        """
         text = text.strip()
         if not text:
+            return None
+
+        if self.MODULMATT_CODE.match(text):
             return None
 
         # Check imperial first
@@ -77,19 +99,27 @@ class ScaleAndDimensionAnalyzer:
             total_m = (ft * 12.0 + inches) * 0.0254
             return total_m, UnitType.METERS
 
-        # Check metric
-        metric_match = self.METRIC_PATTERN.search(text)
+        # Check metric -- the whole string, not a number found somewhere inside it.
+        metric_match = self.STRICT_METRIC.match(text)
         if metric_match:
             val_str = metric_match.group("val").replace(",", ".")
             val = float(val_str)
             unit_str = (metric_match.group("unit") or "").lower()
 
-            if unit_str == "mm" or (val >= 1000 and not unit_str):
-                return val / 1000.0, UnitType.METERS  # Convert to meters
-            elif unit_str == "cm" or (100 <= val < 1000 and not unit_str):
-                return val / 100.0, UnitType.METERS
-            elif unit_str == "m" or (0.5 <= val < 100 and not unit_str):
-                return val, UnitType.METERS
+            if unit_str:
+                factor = {"mm": 0.001, "cm": 0.01, "m": 1.0}[unit_str]
+                return val * factor, UnitType.METERS
+
+            # No unit, so the magnitude has to carry the meaning. A bare 3-5 digit integer is
+            # millimetres, which is how Swedish plans are dimensioned. A bare one- or two-digit
+            # integer is almost always a label, a count or a component code, so it is refused --
+            # "9" is not a nine metre wall.
+            if "." in val_str:
+                return (val, UnitType.METERS) if 0.5 <= val < 100 else None
+            if val >= 1000:
+                return val / 1000.0, UnitType.METERS
+            if 100 <= val < 1000:
+                return val / 1000.0, UnitType.METERS      # 250, 900: millimetres, not centimetres
 
         return None
 
