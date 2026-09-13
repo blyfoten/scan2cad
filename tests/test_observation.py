@@ -233,3 +233,33 @@ def test_assembly_survives_an_empty_observation_set():
     assert plan.walls == []
     assert plan.rooms == []
     assert plan.dimensions == []
+
+
+def test_an_assumed_scale_does_not_drive_millimetre_tolerances():
+    """Converting a millimetre tolerance through an invented scale invents the tolerance.
+
+    Under the 12 m fallback a 3500 px render turned a 300 mm minimum wall length into an 87 px
+    filter -- five times the legacy 18 px and worse at higher resolution -- which cut the raster
+    backend from a hundred walls a sheet to eleven.
+    """
+    observation = ObservationSet(
+        width=3500, height=2400,
+        segments=[segment(0, 0, 600, 0, thickness=12.0),
+                  segment(600, 0, 600, 400, thickness=12.0),
+                  segment(600, 400, 0, 400, thickness=12.0),
+                  segment(0, 400, 0, 0, thickness=12.0)],
+        source="test",      # no mm_per_pixel and no dimensions: scale will be assumed
+    )
+    plan = assemble(observation)
+
+    assert plan.metadata["scale_is_real"] is False
+    assert plan.metadata["assembly_tolerances_px"]["min_wall_len"] == pytest.approx(18.0)
+    # The module solve is meaningless without a real scale, so it must not have run.
+    assert plan.metadata["constraint_solve"] is None
+
+
+def test_a_real_scale_does_drive_millimetre_tolerances():
+    plan = assemble(box_observation(mm_per_pixel=10.0))
+    assert plan.metadata["scale_is_real"] is True
+    assert plan.metadata["assembly_tolerances_px"]["min_wall_len"] == pytest.approx(30.0)
+    assert plan.metadata["constraint_solve"] is not None

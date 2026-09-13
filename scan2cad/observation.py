@@ -304,6 +304,15 @@ MIN_WALL_LEN_MM = 300.0        # shorter than this is a jamb or a stub, not a wa
 ENDPOINT_SNAP_MM = 150.0       # roughly one wall thickness: the width of a real junction
 COLLINEAR_GAP_MAX_MM = 300.0   # a doorway gap in an otherwise continuous wall
 
+# Used instead whenever the scale was assumed rather than measured. Millimetres cannot be
+# converted into a frame whose millimetres-per-unit is itself invented: under the 12 m fallback
+# a 3500 px render turns a 300 mm minimum wall into an 87 px filter -- five times the legacy
+# 18 px, and worse the higher the resolution. That silently cut the raster backend from a
+# hundred walls a sheet to eleven, with six sheets reduced to nothing.
+FALLBACK_MIN_WALL_LEN_PX = 18.0
+FALLBACK_ENDPOINT_SNAP_PX = 20.0
+FALLBACK_COLLINEAR_GAP_PX = 35.0
+
 
 def _fallback_scale(obs: ObservationSet) -> Tuple[float, str]:
     """Millimetres per pixel, preferring what the backend knows over what can be inferred.
@@ -392,9 +401,17 @@ def assemble(
         confidence=0.95 if scale_source == "BACKEND" else 0.5,
     )
 
-    min_wall_len_px = min_wall_len_mm / mm_px if mm_px > 0 else 18.0
-    endpoint_snap_dist_px = endpoint_snap_mm / mm_px if mm_px > 0 else 20.0
-    collinear_gap_max_px = collinear_gap_max_mm / mm_px if mm_px > 0 else 35.0
+    # Real millimetres only when the scale is real. Otherwise the conversion multiplies a
+    # tolerance by a number nobody measured.
+    scale_is_real = mm_px > 0 and not scale_source.startswith("FALLBACK")
+    if scale_is_real:
+        min_wall_len_px = min_wall_len_mm / mm_px
+        endpoint_snap_dist_px = endpoint_snap_mm / mm_px
+        collinear_gap_max_px = collinear_gap_max_mm / mm_px
+    else:
+        min_wall_len_px = FALLBACK_MIN_WALL_LEN_PX
+        endpoint_snap_dist_px = FALLBACK_ENDPOINT_SNAP_PX
+        collinear_gap_max_px = FALLBACK_COLLINEAR_GAP_PX
 
     wall_observations = [s for s in obs.of_class(ObsClass.WALL) if s.length_px >= min_wall_len_px]
 
@@ -446,7 +463,9 @@ def assemble(
     # own measured floats, so collinearity and junctions are only ever approximate; afterwards
     # walls on one line share one coordinate exactly and corners meet exactly.
     solve_report = None
-    if walls:
+    if walls and scale_is_real:
+        # The solver snaps spacings to the 100 mm module, which means nothing under an assumed
+        # scale: it would move walls onto a grid that bears no relation to the building.
         from scan2cad import constraints
 
         walls, _axes, report = constraints.solve(walls, mm_per_unit=mm_px)
@@ -476,6 +495,7 @@ def assemble(
             "wall_thickness_measured": thickness_known,
             "exact_coordinates": obs.exact_coordinates,
             "constraint_solve": solve_report,
+            "scale_is_real": scale_is_real,
             "assembly_tolerances_px": {
                 "min_wall_len": round(min_wall_len_px, 2),
                 "endpoint_snap": round(endpoint_snap_dist_px, 2),
