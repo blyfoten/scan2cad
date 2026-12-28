@@ -12,6 +12,7 @@ from collections.abc import Callable
 
 import cv2
 import numpy as np
+from scipy.optimize import least_squares
 
 from scan2cad.reading.measure import Plan, measure
 from scan2cad.reading.schema import map_points
@@ -22,6 +23,8 @@ NOISE = 0.001  # of the plan's larger side: how far a point is normally off a li
 DIMENSION_NOISE = 0.005  # ... and a printed dimension off what is left of the bend
 KNOTS = 7  # control points along each side of the plan
 MAX_SLANT = 0.12  # slope; steeper edges are real angled walls
+MAX_LEAN = 0.4  # slope up to which an edge can be a level or plumb wall on a badly flattened sheet
+LEANS = 0.03  # slope of the walls from which a plan is squared up before anything else
 STIFFNESS = 0.3  # how much the bend resists curving
 DIMENSION_WEIGHT = 1.0  # of a printed dimension, against a point on a wall
 MISREAD = 0.08  # dimensions further than this from what the others say are left out
@@ -188,9 +191,71 @@ def unbend(plan: Plan, bend: Bend, reading: dict) -> tuple[Sheet, dict, Callable
     return flat, map_points(reading, lambda x, y: tuple(map(float, there(np.array([[x, y]]))[0] - corner))), back
 
 
+def upright(reading: dict, sheet: Sheet) -> tuple[Sheet, dict, Callable] | None:
+    """The sheet with a plan that leans or narrows made square again, or None when it is square enough already.
+
+    Paper corners in a photo are sometimes misplaced, and flattening the paper from them then skews the plan. Most
+    walls of a building are at right angles, so the edges of the reading show how to undo that.
+    """
+    rings = [reading.get("outline", []), *(room["polygon"] for room in reading.get("rooms", []))]
+    rings = [np.array([(q["x"], q["y"]) for q in ring], float) for ring in rings if len(ring) > 2]
+    if not rings:
+        return None
+    e = np.vstack([np.hstack([c, np.roll(c, -1, axis=0)]) for c in rings])
+    middle, half = (rings[0].min(0) + rings[0].max(0)) / 2, np.ptp(rings[0], axis=0).max() / 2
+    p, q = (e[:, :2] - middle) / half, (e[:, 2:] - middle) / half
+    d = np.abs(q - p)
+    families = [np.flatnonzero((d[:, i] < MAX_LEAN * d[:, 1 - i]) & (d[:, 1 - i] > 0.1)) for i in (0, 1)]  # plumb, level
+    if min(map(len, families)) < 3:
+        return None
+
+    def lean(p, q) -> float:
+        out = []
+        for i, use in enumerate(families):
+            slope, length = (q - p)[use, i] / (q - p)[use, 1 - i], np.abs(q - p)[use, 1 - i]
+            order = np.argsort(slope)
+            out.append(abs(slope[order][np.searchsorted(np.cumsum(length[order]), length.sum() / 2)]))
+        return max(out)
+
+    if lean(p, q) < LEANS:
+        return None
+    matrix = lambda v: np.array([[1, v[0], 0], [v[1], 1, 0], [v[2], v[3], 1]])  # noqa: E731
+
+    def moved(m, pts):
+        h = np.column_stack([pts, np.ones(len(pts))]) @ m.T
+        return h[:, :2] / h[:, 2:]
+
+    def off(v):
+        a, b = moved(matrix(v), p), moved(matrix(v), q)
+        return np.r_[(np.concatenate([(b - a)[use, i] for i, use in enumerate(families)])), 0.03 * v[2:]]
+
+    found = least_squares(off, np.zeros(4), loss="soft_l1", f_scale=0.01, bounds=(-0.5, 0.5))
+    m = matrix(found.x)
+    if lean(moved(m, p), moved(m, q)) > LEANS / 2:
+        return None
+    to_unit = np.array([[1 / half, 0, -middle[0] / half], [0, 1 / half, -middle[1] / half], [0, 0, 1]])
+    m = np.linalg.inv(to_unit) @ m @ to_unit
+    # Only the surroundings of the plan are kept: far away from it the correction can grow without limit.
+    lo, hi = rings[0].min(0) - half, rings[0].max(0) + half
+    lo, hi = np.maximum(lo, 0), np.minimum(hi, sheet.size)
+    rim = moved(m, np.array([lo, (hi[0], lo[1]), hi, (lo[0], hi[1])]))
+    corner = np.floor(rim.min(0))
+    w, h = np.ceil(rim.max(0) - corner).astype(int)
+    m = np.array([[1, 0, -corner[0]], [0, 1, -corner[1]], [0, 0, 1]]) @ m
+    back = np.linalg.inv(m)
+    gray = cv2.warpPerspective(sheet.gray, m, (int(w), int(h)), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    flat = Sheet(gray, sheet.paper_mm_per_px, sheet.rough_paper, lambda pts: sheet.to_file(moved(back, pts)))
+    return flat, map_points(reading, lambda x, y: tuple(map(float, moved(m, np.array([[x, y]]))[0]))), lambda pts: moved(back, pts)
+
+
 def settle(reading: dict, sheet: Sheet, scale_note: float | None = None, title: str = "", describe=None) -> Plan:
     """Measure a plan on a scan or photo, flattening its picture until the lines in it are straight."""
     describe = describe or (lambda x, y: (x, y))
+    through = lambda then, back: lambda x, y: then(*back(np.array([[x, y]]))[0])  # noqa: E731
+    squared = upright(reading, sheet)
+    if squared:
+        sheet, reading, back = squared
+        describe = through(describe, back)
     for look in range(ROUNDS + 1):
         plan = measure(reading, sheet.gray, sheet.paper_mm_per_px, scale_note, title, describe, sheet.rough_paper)
         plan.sheet = sheet
@@ -200,5 +265,5 @@ def settle(reading: dict, sheet: Sheet, scale_note: float | None = None, title: 
         if max(np.abs(bend.dx).max(), np.abs(bend.dy).max()) < plan.mm_per_px:
             break
         sheet, reading, back = unbend(plan, bend, reading)
-        describe = (lambda then, back: lambda x, y: then(*back(np.array([[x, y]]))[0]))(describe, back)
+        describe = through(describe, back)
     return plan

@@ -44,12 +44,14 @@ code before and after it learned to flatten paper, scored on the same saved mode
 | AI reader, after | 0.94 | 0.95 | 0.96 | 0.77 | 0.90 | 0.93 |
 
 Tracing was run on all 12 sheets per condition; the AI reader on all 12 for `folded` and `binder`, and on plans 00 to 05
-for the rest. The code was improved while looking at this set, so these numbers flatter it. A set it had not seen:
+for the rest. The code was improved while looking at this set, so these numbers flatter it. A set it had not seen, except that the last
+row fixes a fault found on it:
 
 | `--count 8 --seed 77` | scan | folded | binder |
 | --- | --- | --- | --- |
 | AI reader, before | 0.69 | 0.52 | 0.43 |
 | AI reader, after | 0.94 | 0.84 | 0.82 |
+| AI reader, after, and plans skewed by a misplaced paper corner squared up | 0.94 | 0.86 | 0.91 |
 
 ## Whose mistake is it?
 

@@ -325,6 +325,23 @@ def test_bent_and_stretched_paper_is_straightened():
     assert corner == pytest.approx(curl(np.array(px((0, 0)))), abs=8)
 
 
+def test_a_plan_skewed_by_a_misplaced_paper_corner_is_squared_up():
+    from scan2cad.reading.flatten import settle, upright
+
+    img = draw()
+    h, w = img.shape
+    m = cv2.getPerspectiveTransform(np.float32([[0, 0], [w, 0], [w, h], [0, h]]),
+                                    np.float32([[600, 40], [w + 560, 0], [w + 500, h], [0, h - 60]]))
+    skewed = sheets.Sheet(cv2.warpPerspective(img, m, (w + 600, h), borderValue=255), None)
+    answer = map_points(reading(jitter=3, dims=GOOD_DIMS + [(10000, (0, 8000), (10000, 8000)), (8000, (10000, 0), (10000, 8000))]),
+                        lambda x, y: tuple(map(float, cv2.perspectiveTransform(np.array([[[x, y]]]), m)[0, 0])))
+    plan = settle(answer, skewed)
+    x0, y0, x1, y1 = plan.outline.bounds
+    assert (x1 - x0, y1 - y0) == (pytest.approx(10000, abs=60), pytest.approx(8000, abs=60))
+    assert plan.outline.area / 1e6 == pytest.approx(80, abs=1)
+    assert upright(reading(jitter=3), sheets.Sheet(img, None)) is None  # a square plan is left alone
+
+
 @pytest.mark.parametrize("shade", [0, 130])
 def test_filled_walls_keep_both_faces(shade):
     img = draw()
