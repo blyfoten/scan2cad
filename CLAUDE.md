@@ -25,6 +25,14 @@ python -m scan2cad.self_improvement.runner --auto-tune   # + hyperparameter sear
 
 `--eval-gt` is parsed and stored as `self.eval_gt` but never read — the flag does nothing.
 
+AI reading step and its benchmark (new; the drawings are not in the repo, see `realbench/README.md`):
+
+```bash
+python -m scan2cad.reading plan.pdf --model claude-code:opus --out out/   # DXF + JSON per floor plan
+python -m realbench.run --drawings DIR --model claude-code:opus           # score on real sheets
+python -m pytest tests/test_reading.py -q                                 # offline, ~3 s
+```
+
 There is no linter or formatter configured, and the working tree is not a git repository.
 
 ## Architecture
@@ -66,6 +74,13 @@ Stage order in `reconstruct()`:
    coordinate flip happens (`_transform_point`: Y is inverted because raster Y grows downward and CAD
    Y grows up, and px are multiplied by `units_per_pixel`). `export()` writes `.dxf`, tries DWG
    conversion, and renders `.png` / `.jpg` / `_comparison.jpg`.
+
+### `scan2cad/reading/` is separate from the pipeline above
+
+It does not use `FloorPlanReconstructor`. A vision model returns room, outline and opening positions
+(`schema.py`, `prompts.py`, `models.py`); `measure.py` moves each edge onto the nearest drawn line, picks the
+scale from the note, dimensions or room areas, and lists what does not add up; `pipeline.py` shows the model
+those problems once. Walls are the space between the rooms, not something the model lists.
 
 ### Things that will mislead you if you only skim
 
