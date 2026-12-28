@@ -44,8 +44,9 @@ def run_command(command: str, path: Path, page: int, out: Path, cwd: Path | None
         args = [a.replace("{input}", str(src.resolve())).replace("{output}", str(out.resolve()))
                 for a in shlex.split(command)]
         run = subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=1800)
-    if not out.exists():
-        raise RuntimeError(f"no output (exit {run.returncode}): {run.stderr.strip()[-300:]}")
+    if run.returncode or not out.exists():
+        what = "failed" if run.returncode else "no output"
+        raise RuntimeError(f"{what} (exit {run.returncode}): {run.stderr.strip()[-300:]}")
     return [out], {}
 
 
@@ -97,8 +98,13 @@ def run_all(name: str, convert, sheets: list[dict], drawings: Path, out: Path, j
         row["seconds"] = round(time.perf_counter() - t0, 1)
         if s["reference"]:
             ref = load_reference(HERE / "references" / f"{s['reference']}.json")
-            results = [score(read_dxf(f), ref, s.get("other_plans", False)) for f in files] or [score(Lines(), ref)]
-            row["score"] = max(results, key=lambda r: r["f1"])
+            results = []
+            for f in files:
+                try:
+                    results.append(score(read_dxf(f), ref, s.get("other_plans", False)))
+                except Exception as e:  # noqa: BLE001 - so is a file that cannot be read
+                    row["error"] = f"{f.name}: {type(e).__name__}: {e}"
+            row["score"] = max(results or [score(Lines(), ref)], key=lambda r: r["f1"])
         if "kinds" in row:
             row["kind_ok"] = bool(set(row["kinds"]) & set(s["kinds"]))
         print("  " + line(row), flush=True)
