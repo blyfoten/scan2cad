@@ -1,7 +1,7 @@
 """Preprocessing for phone photos and scanned sheets: coarse 90-deg auto-orientation and homography dewarping.
 
 Designed to be strictly safe on clean/upright drawings (fast no-op when already upright and rectangular),
-while automatically rescuing rotated phone photos of paper blueprints (like IMG_6131.png).
+while automatically rescuing rotated phone photos of paper blueprints.
 """
 
 from __future__ import annotations

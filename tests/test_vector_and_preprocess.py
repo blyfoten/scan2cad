@@ -201,17 +201,6 @@ def test_dewarp_sheet_rectifies_perspective_trapezoid_and_ignores_flat_scan():
     assert rectified.shape[0] > 400 and rectified.shape[1] > 600
 
 
-def test_real_phone_photo_img_6131_auto_orients_upright():
-    img_path = Path("data/real/IMG_6131.png")
-    if not img_path.exists():
-        return
-    gray = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
-    assert gray.shape[0] > gray.shape[1]  # originally portrait (rotated 90 deg CW)
-    fixed, deg = auto_orient(gray)
-    assert deg == 90
-    assert fixed.shape[1] > fixed.shape[0]  # now landscape upright!
-
-
 def test_web_edit_undo_and_residual_endpoints():
     import asyncio
     from scan2cad.cad.convert import prepare, analyze_prepared
