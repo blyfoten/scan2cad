@@ -1,0 +1,18 @@
+# docker compose up -d --build      # web app at http://127.0.0.1:8765
+#
+# The app has no login: anyone who can reach it can upload drawings and use its AI readers.
+# Keep it on this computer, or behind a proxy that asks for a login.
+# SCAN2CAD_BIND and SCAN2CAD_PORT, in the shell or in .env, change the address it listens on.
+services:
+  scan2cad:
+    build: .
+    container_name: scan2cad
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2500m
+    tmpfs:
+      - /tmp
+    ports:
+      - "${SCAN2CAD_BIND:-127.0.0.1}:${SCAN2CAD_PORT:-8765}:8765"

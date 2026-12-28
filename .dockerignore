@@ -1,0 +1,8 @@
+# Only what the Dockerfile copies.
+*
+!requirements.txt
+!scan2cad
+!docs
+**/__pycache__
+**/.env*
+scan2cad/ui/temp_sessions
