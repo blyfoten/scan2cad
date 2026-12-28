@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from scan2cad.reading import prompts, sheet as sheets
-from scan2cad.reading.flatten import flatten
+from scan2cad.reading.flatten import settle
 from scan2cad.reading.measure import Plan, measure
 from scan2cad.reading.models import DEFAULT_CACHE, Model
 from scan2cad.reading.output import draw_reading
@@ -47,7 +47,8 @@ def load_upright(path: Path, page: int, model: Model, cache: Path | None = DEFAU
 def read_plan(sheet: sheets.Sheet, box, model: Model, title: str = "", scale_note: float | None = None,
               looks: int = 2, cache: Path | None = DEFAULT_CACHE) -> Plan:
     """Read one plan. Each extra look shows the model its own reading and what the checks found."""
-    if sheet.paper_mm_per_px and not sheet.rough_paper:
+    flat = bool(sheet.paper_mm_per_px and not sheet.rough_paper)
+    if flat:
         v = sheets.view(sheet, box)
     else:
         sheet = sheets.square_up(sheet, box)
@@ -57,8 +58,12 @@ def read_plan(sheet: sheets.Sheet, box, model: Model, title: str = "", scale_not
     for look in range(max(1, looks)):
         reading = model.ask(image, prompt, PLAN_SCHEMA, cache)
         # Measured in full-resolution sheet pixels; problems are put into the model's own pixels below.
-        plan = measure(map_points(reading, v.to_sheet), sheet.gray, sheet.paper_mm_per_px, scale_note, title,
-                       describe=lambda x, y: v.from_sheet(x, y), rough_paper=sheet.rough_paper)
+        if flat:
+            plan = measure(map_points(reading, v.to_sheet), sheet.gray, sheet.paper_mm_per_px, scale_note, title,
+                           describe=v.from_sheet)
+            plan.sheet = sheet
+        else:
+            plan = settle(map_points(reading, v.to_sheet), sheet, scale_note, title, describe=v.from_sheet)
         if best is None or len(plan.problems) <= len(best.problems):
             best = plan
         if not plan.problems or look + 1 >= looks:
@@ -67,8 +72,7 @@ def read_plan(sheet: sheets.Sheet, box, model: Model, title: str = "", scale_not
         prompt = (prompts.RETRY.replace("{problems}", "\n".join(f"- {p}" for p in plan.problems[:20]))
                   .replace("{previous}", json.dumps(reading, ensure_ascii=False, separators=(",", ":")))
                   .replace("{instructions}", instructions))
-    best.sheet = sheet
-    return best if sheet.paper_mm_per_px and not sheet.rough_paper else flatten(best)
+    return best
 
 
 def read_sheet(path: Path, model: Model, page: int = 0, looks: int = 2,

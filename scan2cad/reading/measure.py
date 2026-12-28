@@ -18,9 +18,15 @@ SNAP_REACH = 0.010  # how far an edge may move: about 140 mm in a 14 m house
 MERGE_GAP = 0.0025  # gaps between rooms narrower than this are reading noise, not walls
 INK_COVER = 0.30  # share of an edge that must have ink under it to count as a line
 CLEAR_COVER = 0.55  # ... and to be worth a long move; a faint match far away is often the wall's other face
+THICK_WALL = 0.03  # how far away a wall's other face is looked for
+TRACE_PIECE = 0.04  # long lines are followed in pieces of this length
+MAX_BEND = 0.04  # slope that paper in a photo easily gives a level line
+BROADEST_PEN = 0.0035  # darkness wider than this (50 mm in a 14 m house) is a filled wall, not a pen stroke
 AREA_TOLERANCE = 0.03
 SWING_COVER = 0.8  # share of a door's quarter circle that must be drawn
 SCALE_TOLERANCE = 0.02
+MANY_DIMENSIONS = 5  # this many that agree with each other are believed over the scale note
+MAX_STRETCH = 0.25  # how much more a sheet may be enlarged one way than the other
 TYPICAL_DOOR = 850.0  # mm between the jambs of an ordinary room door; only used when a sheet gives no scale
 
 
@@ -61,32 +67,138 @@ class Plan:
     dimensions: list[tuple] = field(default_factory=list)  # printed value in mm, start point, end point
     sheet: Sheet | None = None  # the picture that was measured
     origin_px: tuple[float, float] = (0.0, 0.0)  # where (0, 0) of this plan is in that picture
+    traces: list[np.ndarray] = field(default_factory=list)  # points along each long level or plumb line as it is drawn
+
+
+def _darkness(gray: np.ndarray, blot: float) -> np.ndarray:
+    """How much darker each pixel is than the paper around it, 0 to 1. blot: size of the largest filled shape."""
+    shrink = min(1.0, 600 / max(gray.shape))
+    small = cv2.resize(gray, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
+    size = max(3, int(blot * shrink)) | 1
+    paper = cv2.morphologyEx(cv2.medianBlur(small, 3), cv2.MORPH_CLOSE, np.ones((size, size), np.uint8))
+    paper = cv2.GaussianBlur(paper.astype(np.float32), (0, 0), size / 3)
+    paper = cv2.resize(paper, gray.shape[::-1], interpolation=cv2.INTER_LINEAR)
+    return np.clip(1.0 - gray / np.maximum(paper, 1.0), 0.0, 1.0).astype(np.float32)
 
 
 class Ink:
     """Finds the drawn line nearest to an edge by adding up darkness along parallel copies of it."""
 
-    def __init__(self, gray: np.ndarray, reach: float):
-        self.dark = 1.0 - gray.astype(np.float32) / 255.0
-        self.reach = max(3, int(round(reach)))
+    def __init__(self, gray: np.ndarray, span: float):
+        self.dark = _darkness(gray, 0.08 * span)
+        self.reach = max(3, int(round(SNAP_REACH * span)))
+        self.pen = max(4.0, BROADEST_PEN * span)
+        self.wall = max(4, int(round(THICK_WALL * span)))
         self.edges = self.missed = 0
+        self.piece = TRACE_PIECE * span
+        self.traces: list[np.ndarray] = []
 
-    def _profile(self, a: np.ndarray, u: np.ndarray, length: float) -> tuple[np.ndarray, np.ndarray]:
+    def _profile(self, a: np.ndarray, u: np.ndarray, length: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         n = np.array([-u[1], u[0]])
         inset = min(0.1 * length, 1.5 * self.reach)  # corners belong to the crossing line
         t = np.linspace(inset, length - inset, max(8, int(length - 2 * inset)))
-        # One extra step each side, so a peak at the limit can be told from a slope running past it.
-        off = np.arange(-self.reach - 1, self.reach + 2)
+        off = np.arange(-self.reach - self.wall, self.reach + self.wall + 1)  # far enough to see a wall's other face
         pts = a[None, None] + t[:, None, None] * u + off[None, :, None] * n
         x, y = np.floor(pts[..., 0]).astype(int), np.floor(pts[..., 1]).astype(int)
         H, W = self.dark.shape
         inside = (x >= 0) & (x < W) & (y >= 0) & (y < H)
         d = np.where(inside, self.dark[np.clip(y, 0, H - 1), np.clip(x, 0, W - 1)], 0.0)
         # Text and symbols darken some rows a little; the mean of "is there ink" is steadier.
-        return off, (d > 0.25).mean(axis=0)
+        return off, (d > 0.25).mean(axis=0), d.mean(axis=0)
 
-    def snap(self, a, b) -> tuple[np.ndarray, np.ndarray, bool]:
-        """The edge a-b shifted sideways onto the best line, and whether a line was found."""
+    def _filled(self, cover: np.ndarray, solid: int) -> tuple[np.ndarray, dict[int, int]]:
+        """Which offsets lie in a filled wall, and where each begins, coming from its open side, with its width."""
+        dark = np.r_[False, cover >= max(INK_COVER, 0.5 * cover.max()), False].astype(int)
+        inside, faces = np.zeros(len(cover), bool), {}
+        runs = [(int(lo), int(hi)) for lo, hi in zip(np.flatnonzero(np.diff(dark) == 1), np.flatnonzero(np.diff(dark) == -1) - 1)]
+        for lo, hi in runs:
+            width = hi - lo + 1
+            # Copiers fatten pen strokes. Two of about the same width close together are a wall's two outlines.
+            pair = width < 3 * self.pen and any(
+                0 < max(lo - b, a - hi) <= self.wall and 0.5 < (b - a + 1) / width < 2 for a, b in runs)
+            if width > self.pen and not pair:
+                inside[lo:hi + 1] = True
+                face = lo if solid > 0 else hi
+                if self.wall <= face <= len(cover) - 1 - self.wall:
+                    faces[face] = width
+        return inside, faces
+
+    def _blur(self, shade: np.ndarray, face: int, width: int, solid: int) -> float:
+        """How far into a filled wall its true face is.
+
+        A wall drawn as a line with hatching or a tint behind it has its face in the middle of that line. A plain
+        dark wall has it where the blurred edge is half as dark as the wall.
+        """
+        inward = (shade[face:] if solid > 0 else shade[face::-1])[:width]
+        reach = max(3, int(self.pen))
+        line = int(np.argmax(inward[:reach]))
+        behind = inward[line:min(line + reach + 1, width - reach // 2)]  # not the blur at the wall's other face
+        if len(behind) and behind.min() < 0.75 * inward[line]:
+            return math.copysign(line, solid) if line else 0.0
+        inward = inward[:reach]
+        half = (inward.max() + (shade[face - 1] if solid > 0 else shade[face + 1])) / 2
+        i = int(np.argmax(inward >= half))
+        part = (half - inward[i - 1]) / max(inward[i] - inward[i - 1], 1e-6) if i else 1.0
+        return math.copysign(i - 1 + part, solid)
+
+    def trace(self, a: np.ndarray, b: np.ndarray, solid: int) -> None:
+        """Note where the line under the level or plumb edge a-b runs, piece by piece: on bent paper it is a curve.
+
+        A wall has two faces and more lines beside it, so the pieces are chosen together: each should carry on
+        where the one before it ended.
+        """
+        length = float(np.hypot(*(b - a)))
+        u, count = (b - a) / max(length, 1e-9), int(length / self.piece)
+        if count < 2 or min(abs(u)) > 0:
+            return
+        size = length / count
+        free, limit = MAX_BEND * size, self.reach
+        paths = [(0.0, [])]  # the best way to end at each line of the last piece: score, and (piece, offset) so far
+        for i in range(count):
+            options = self._options(a + u * size * i, u, size, solid)
+            grown = []
+            for score, shift in options:
+                def carried_on(path) -> float:
+                    if not path[1]:
+                        return path[0]
+                    j, before = path[1][-1]
+                    return path[0] - max(0.0, abs(shift - before) - free * (i - j)) / limit * 2
+                best = max(paths, key=carried_on)
+                grown.append((carried_on(best) + max(score, 0.0) + 0.3, best[1] + [(i, shift)]))
+            paths = sorted(grown + paths, key=lambda p: -p[0])[:12]  # a piece may also show no line at all
+        points = max(paths, key=lambda p: p[0])[1]
+        if len(points) >= 2:
+            n = np.array([-u[1], u[0]])
+            self.traces.append(np.array([a + u * size * (i + 0.5) + n * shift for i, shift in points]))
+
+    def _options(self, a: np.ndarray, u: np.ndarray, length: float, solid: int) -> list[tuple[float, float]]:
+        """The lines that an edge from a along u may be meant to lie on: how likely each is, and how far aside."""
+        off, cover, shade = self._profile(a, u, length)
+        filled, faces = self._filled(cover, solid) if solid else (np.zeros(len(off), bool), {})
+        lines = [i for i in range(1, len(off) - 1) if cover[i] >= cover[i - 1] and cover[i] > cover[i + 1]]
+
+        out = []
+        for i in [*faces] + [i for i in lines if not filled[i] and abs(off[i]) <= self.reach]:
+            if i not in faces and cover[i] < (INK_COVER if abs(off[i]) <= 0.4 * self.reach else CLEAR_COVER):
+                continue
+            score = min(cover[i], 0.8) - 0.6 * abs(off[i]) / self.reach
+            if i in faces:
+                shift = off[i] + self._blur(shade, i, faces[i], solid)
+            else:
+                lo = hi = i  # the whole width of the pen stroke, so its middle is what counts
+                while lo > 0 and cover[lo - 1] >= 0.5 * cover[i]:
+                    lo -= 1
+                while hi < len(off) - 1 and cover[hi + 1] >= 0.5 * cover[i]:
+                    hi += 1
+                shift = (off[lo:hi + 1] * cover[lo:hi + 1]).sum() / cover[lo:hi + 1].sum()
+            out.append((float(score), float(shift)))
+        return out
+
+    def snap(self, a, b, solid: int = 0) -> tuple[np.ndarray, np.ndarray, bool]:
+        """The edge a-b shifted sideways onto the best line, and whether a line was found.
+
+        solid: the side the wall is on, 1 for the left of a-b (with y down: its right), -1 for the other, 0 if unknown.
+        """
         a, b = np.asarray(a, float), np.asarray(b, float)
         length = float(np.hypot(*(b - a)))
         self.edges += 1
@@ -99,20 +211,12 @@ class Ink:
         elif abs(u[1]) < 0.035:
             u, y = np.array([math.copysign(1, u[0]), 0.0]), (a[1] + b[1]) / 2
             a, b = np.array([a[0], y]), np.array([b[0], y])
-        off, cover = self._profile(a, u, length)
-        peaks = [i for i in range(1, len(off) - 1)
-                 if cover[i] >= (INK_COVER if abs(off[i]) <= 0.4 * self.reach else CLEAR_COVER) and cover[i] >= cover[i - 1] and cover[i] > cover[i + 1]]
-        if not peaks:
+        options = self._options(a, u, length, solid)
+        if not options:
             self.missed += 1
             return a, b, False
-        best = max(peaks, key=lambda i: min(cover[i], 0.8) - 0.6 * abs(off[i]) / self.reach)
-        lo = hi = best  # the whole width of the pen stroke, so its middle is what counts
-        while lo > 0 and cover[lo - 1] >= 0.5 * cover[best]:
-            lo -= 1
-        while hi < len(off) - 1 and cover[hi + 1] >= 0.5 * cover[best]:
-            hi += 1
-        shift = float((off[lo:hi + 1] * cover[lo:hi + 1]).sum() / cover[lo:hi + 1].sum())
         n = np.array([-u[1], u[0]])
+        shift = max(options)[1]
         return a + n * shift, b + n * shift, True
 
 
@@ -130,11 +234,19 @@ def _points(items: list[dict]) -> list[tuple[float, float]]:
     return out
 
 
-def snap_polygon(points: list[tuple[float, float]], ink: Ink) -> Polygon | MultiPolygon | None:
-    """Snap every edge on its own, then put the corners back where neighbouring edges meet."""
+def snap_polygon(points: list[tuple[float, float]], ink: Ink, solid: bool = False) -> Polygon | MultiPolygon | None:
+    """Snap every edge on its own, then put the corners back where neighbouring edges meet.
+
+    solid: the wall is inside the polygon (an outline), not around it (a room).
+    """
     if len(points) < 3:
         return None
-    edges = [ink.snap(points[i], points[(i + 1) % len(points)]) for i in range(len(points))]
+    turns = sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(points, points[1:] + points[:1]))
+    side = 1 if (turns > 0) == solid else -1
+    edges = [ink.snap(points[i], points[(i + 1) % len(points)], side) for i in range(len(points))]
+    for a, b, found in edges:
+        if found:
+            ink.trace(a, b, side)
     corners = []
     for i in range(len(edges)):
         (a0, a1, _), (b0, b1, _) = edges[i - 1], edges[i]
@@ -200,9 +312,9 @@ def _snap_jambs(a, b, ink: Ink, half: float) -> tuple[np.ndarray, np.ndarray]:
     mid = (a + b) / 2
     n = np.array([-u[1], u[0]])
     out = []
-    for p in (a, b):
+    for p, solid in ((a, 1), (b, -1)):  # the wall goes on beyond each jamb
         c = mid + u * np.dot(p - mid, u)
-        s, e, _ = ink.snap(c - n * half, c + n * half)
+        s, e, _ = ink.snap(c - n * half, c + n * half, solid)
         out.append(c + u * np.dot((s + e) / 2 - c, u))
     return out[0], out[1]
 
@@ -250,15 +362,24 @@ def _scale(reading: dict, rooms: list[Room], doors: list[float], paper: float | 
     problems: list[str] = []
     if paper and note:
         found["scale note"] = paper * note
-    dims = []
+    dims, many = [], False
     for d in reading.get("dimensions", []):
         px = math.dist((d["start"]["x"], d["start"]["y"]), (d["end"]["x"], d["end"]["y"]))
         if px > 20 and d["value_mm"] > 0:
-            dims.append(d["value_mm"] / px)
+            dims.append((d["value_mm"] / px, abs(d["end"]["x"] - d["start"]["x"]) > abs(d["end"]["y"] - d["start"]["y"])))
     if len(dims) >= 2:
-        k = float(np.median(dims))
-        if sum(abs(v / k - 1) < SCALE_TOLERANCE for v in dims) >= max(2, len(dims) / 2):
+        def agree_on(values: list[float], least: int) -> float | None:
+            k = float(np.median(values)) if values else 0.0
+            return k if sum(abs(v / k - 1) < SCALE_TOLERANCE for v in values) >= max(least, len(values) / 2) else None
+
+        k = agree_on([v for v, _ in dims], 2)
+        # A photo of paper of unknown size can be stretched one way. settle() takes that out; the areas stay right.
+        both = [agree_on([v for v, level in dims if level == way], 2) for way in (True, False)]
+        if all(both) and abs(both[0] / both[1] - 1) < MAX_STRETCH:
+            k = math.sqrt(both[0] * both[1])
+        if k:
             found["dimensions"] = k
+            many = sum(abs(v / k - 1) < SCALE_TOLERANCE for v, _ in dims) >= MANY_DIMENSIONS
         else:
             problems.append("The printed dimensions do not agree with each other on one scale; "
                             "check their values and end points.")
@@ -286,6 +407,10 @@ def _scale(reading: dict, rooms: list[Room], doors: list[float], paper: float | 
         problems.append(f"The 1:{note:g} note disagrees with the dimensions and room areas; the sheet was probably "
                         "resized, so the dimensions were used.")
         source = "dimensions"
+    elif source == "scale note" and many and abs(found[source] / found["dimensions"] - 1) > SCALE_TOLERANCE:
+        problems.append(f"The 1:{note:g} note disagrees with most of the printed dimensions; the sheet was probably "
+                        "resized, so the dimensions were used.")
+        source = "dimensions"
     elif measured and abs(found[source] / measured[0] - 1) > SCALE_TOLERANCE:
         problems.append(f"The scale from the {source} differs by {abs(found[source] / measured[0] - 1):.0%} from the "
                         "printed sizes on the plan.")
@@ -309,11 +434,11 @@ def measure(reading: dict, gray: np.ndarray, paper_mm_per_px: float | None = Non
     if len(outline_pts) < 3:
         raise ValueError("the reading has no usable outline")
     span = max(np.ptp(np.array(outline_pts), axis=0))
-    ink = Ink(gray, SNAP_REACH * span)
+    ink = Ink(gray, span)
     gap = MERGE_GAP * span
     problems: list[str] = []
 
-    outline = snap_polygon(outline_pts, ink)
+    outline = snap_polygon(outline_pts, ink, solid=True)
     if outline is None:
         raise ValueError("the outline encloses no area")
     if outline.geom_type == "MultiPolygon":
@@ -327,7 +452,7 @@ def measure(reading: dict, gray: np.ndarray, paper_mm_per_px: float | None = Non
             problems.append(f"Room {r['name'] or '(unnamed)'} has no area.")
             continue
         rooms.append(Room(r["name"], r.get("printed_area_m2"), shape))
-    free = [s for s in (snap_polygon(_points(w["polygon"]), ink) for w in reading.get("free_walls", [])) if s]
+    free = [s for s in (snap_polygon(_points(w["polygon"]), ink, solid=True) for w in reading.get("free_walls", [])) if s]
 
     for i, a in enumerate(rooms):
         if a.shape.difference(outline).area > 0.03 * a.shape.area:
@@ -387,6 +512,7 @@ def measure(reading: dict, gray: np.ndarray, paper_mm_per_px: float | None = Non
                 openings=[Opening(o.kind, out(o.shape), o.swing and tuple(map(point, o.swing))) for o in openings],
                 title=title, mm_per_px=k, scale_source=source, problems=problems,
                 unsnapped=ink.missed, edges=ink.edges, origin_px=(ox, oy),
+                traces=[(t - (ox, oy)) * k for t in ink.traces],
                 dimensions=[(d["value_mm"], point((d["start"]["x"], d["start"]["y"])),
                              point((d["end"]["x"], d["end"]["y"]))) for d in reading.get("dimensions", [])])
 

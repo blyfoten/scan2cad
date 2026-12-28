@@ -34,6 +34,7 @@ python -m scan2cad.cad.convert plan.pdf|saved.d2c.json out.dxf --no-ai   # trace
 python -m realbench.run --drawings DIR --model agy:gemini-4-neon-low           # score on real sheets
 python -m bench.sheets.make --count 12 --seed 1                                # realistic generated sheets, see bench/sheets/README.md
 python -m realbench.run --sheets bench/cases/sheets/sheets.json --model ...    # score on those
+python -m bench.sheets.oracle --noise 1 --only folded                          # test our own measuring, no model needed
 python -m bench.synth --count 12 --seed 1; python -m bench.run --converter scan2cad.cad.convert:convert
 python -m pytest tests/test_reading.py -q                                 # offline
 ```
@@ -88,7 +89,8 @@ It does not use `FloorPlanReconstructor` or anything else in the pipeline above.
 `models.py`); `measure.py` moves each edge onto the nearest drawn line, picks the scale from the note,
 dimensions or room areas, and lists what does not add up; `pipeline.py` shows the model those problems once.
 Walls are the space between the rooms, not something the model lists. `flatten.py` straightens photographed
-paper. `to_cad.py` cuts that space into walls and hands over a `DatumModel`. Changing a prompt or a schema
+paper: it follows the wall lines piece by piece, bends the picture until they are straight and as long as the printed
+dimensions say, and measures again. `to_cad.py` cuts that space into walls and hands over a `DatumModel`. Changing a prompt or a schema
 invalidates `.reading_cache/`, so the next benchmark run costs model quota.
 
 `cad/` was the separate repository draw2cad:

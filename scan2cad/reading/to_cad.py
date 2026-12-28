@@ -17,15 +17,17 @@ from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 
 from scan2cad.cad import plan as cad
-from scan2cad.cad.datum import DatumModel, PageTransform, ZoneDivider, lift_from_plan
+from scan2cad.cad.datum import DatumModel, FaceRef, PageTransform, ZoneDivider, lift_from_plan
 from scan2cad.cad.datum_solver import solve_datum
-from scan2cad.cad.dim_chains import DimChainCandidate, DimStopCandidate, _snap_coord_to_model, promote_candidates
+from scan2cad.cad.dim_chains import DimChainCandidate, DimStopCandidate, promote_candidates
 from scan2cad.reading.measure import Plan
 
 HAIR = 4.0  # mm
 THINNEST = 30.0  # mm; steps in a wall smaller than this are not walls of their own
 LEVEL = 0.04  # slope under which an edge counts as level or plumb
 MAX_WALL = 0.06  # of the plan's larger side: anything thicker is a block, not a wall
+ROUGH_STEP = 0.004  # of the plan's larger side: steps smaller than this in a photographed wall are not real
+SLIVER = 0.007  # of the plan's larger side: strips thinner than this along another wall are not walls in a photo
 DIM_REACH = 0.012  # of the plan's larger side: how far a dimension's end may be from the face it measures
 
 
@@ -58,6 +60,21 @@ def _edges(solid) -> list[tuple[np.ndarray, np.ndarray]]:
             c = np.asarray(ring.coords)
             out += [(a, b) for a, b in zip(c, c[1:]) if math.dist(a, b) > 1]
     return out
+
+
+def _without_slivers(walls: list[tuple[float, float, float, float]], thin: float) -> list[tuple[float, float, float, float]]:
+    """Leaves out strips thinner than `thin` that lie along a thicker wall: that wall, measured twice."""
+    def along(w, other) -> float:
+        i = 0 if w[2] - w[0] > w[3] - w[1] else 1  # the long way
+        j = 1 - i
+        touching = other[j] <= w[j + 2] + HAIR and other[j + 2] >= w[j] - HAIR
+        return max(0.0, min(w[i + 2], other[i + 2]) - max(w[i], other[i])) if touching else 0.0
+
+    size = lambda w: (min(w[2] - w[0], w[3] - w[1]), max(w[2] - w[0], w[3] - w[1]))  # noqa: E731
+    # Walls that only cross or end at the strip touch it for no longer than they are thick.
+    beside = lambda w: sum(along(w, o) for o in walls if size(o)[0] > size(w)[0]  # noqa: E731
+                           and (o[2] - o[0] > o[3] - o[1]) == (w[2] - w[0] > w[3] - w[1]))
+    return [w for w in walls if size(w)[0] >= thin or beside(w) < 0.5 * size(w)[1]]
 
 
 def _straight_walls(solid, tol: float, thickest: float) -> list[tuple[float, float, float, float]]:
@@ -165,7 +182,7 @@ def to_plan(plan: Plan) -> cad.Plan:
 
     outline = flip(plan.outline)
     span = max(outline.bounds[2] - outline.bounds[0], outline.bounds[3] - outline.bounds[1])
-    tol = 0.003 * span if _rough(plan) else min(25.0, max(12.0, 1.5 * k))
+    tol = ROUGH_STEP * span if _rough(plan) else min(25.0, max(12.0, 1.5 * k))
     # Openings are cut out of the walls later, so here they are filled. Closing and opening by a hair's
     # breadth removes the slits and burrs this leaves, which would otherwise split walls in pieces.
     solid = unary_union([flip(plan.walls), *(flip(o.shape) for o in plan.openings)])
@@ -177,7 +194,8 @@ def to_plan(plan: Plan) -> cad.Plan:
     angled = _angled_walls(solid, MAX_WALL * span)
     slanted = unary_union([LineString([a, b]).buffer(t / 2 + 1, cap_style="flat") for a, b, t in angled]) if angled else None
     pieces = []
-    for x0, y0, x1, y1 in _straight_walls(solid.difference(slanted) if angled else solid, tol, MAX_WALL * span):
+    straight = _straight_walls(solid.difference(slanted) if angled else solid, tol, MAX_WALL * span)
+    for x0, y0, x1, y1 in _without_slivers(straight, SLIVER * span) if _rough(plan) else straight:
         t = min(x1 - x0, y1 - y0)
         # cad.Wall is drawn half a thickness longer at both ends.
         if x1 - x0 >= y1 - y0:
@@ -244,6 +262,24 @@ def _dividers(plan: cad.Plan, reach: float) -> list[LineString]:
     return out
 
 
+def _measured_faces(model: DatumModel, orientation: str, ends: list[float], value: float, reach: float,
+                    trust: float) -> list[tuple[FaceRef, float]] | None:
+    """The two wall faces a printed dimension measures between, and how far its ends were from them.
+
+    The nearest face is often the wrong side of the wall, so the printed value has a say too. trust: how close
+    to the truth lengths on the plan are by now, as a share.
+    """
+    faces = [(model.wall_face_mm(wid, side), FaceRef("wall_face", wid, side)) for wid, w in model.walls.items()
+             if w.axis_id in model.axes and model.axes[w.axis_id].orientation == orientation
+             for side in ("neg", "pos", "center")]
+    near = [[(at, ref, abs(at - end)) for at, ref in faces if abs(at - end) <= reach] for end in ends]
+    best = min(((((ea / reach) ** 2 + (eb / reach) ** 2) * 4 + ((b - a - value) / max(15.0, trust * value)) ** 2
+                 + 1.0 * ((ra.face == "center") + (rb.face == "center")), i, j)  # most are measured between faces
+                for i, (a, ra, ea) in enumerate(near[0]) for j, (b, rb, eb) in enumerate(near[1]) if b - a > THINNEST),
+               default=None)
+    return best and [near[0][best[1]][1:], near[1][best[2]][1:]]
+
+
 def to_datum(plan: Plan, filename: str = "") -> DatumModel:
     """The reading as a solved parametric plan. Printed dimensions that fit each other are made exact."""
     flat = to_plan(plan)
@@ -272,11 +308,13 @@ def to_datum(plan: Plan, filename: str = "") -> DatumModel:
             continue
         orientation = "v" if dx > dy else "h"
         ends = [p[0] + ox * k if dx > dy else H * k - oy * k - p[1] for p in (a, b)]
-        stops = []
-        for at in sorted(ends):
-            ref, err = _snap_coord_to_model(model, orientation, at, DIM_REACH * span)
-            stops.append(DimStopCandidate(at / k, at, ref, err))
-        if all(s.ref for s in stops) and stops[0].ref != stops[1].ref:
+        faces = _measured_faces(model, orientation, sorted(ends), value, DIM_REACH * span, 0.004 if _rough(plan) else 0.01)
+        if faces and _rough(plan):  # by now lengths are good to a percent: the reading has this one wrong
+            a, b = (model.wall_face_mm(ref.target_id, ref.face) for ref, _ in faces)
+            if abs(b - a - value) > 25.0 + 0.01 * value:
+                continue
+        if faces:
+            stops = [DimStopCandidate(at / k, at, ref, err) for at, (ref, err) in zip(sorted(ends), faces)]
             candidates.append(DimChainCandidate(orientation, 0.0, stops, [float(value)], [f"{value:g}"], 0.9, "reading"))
     promote_candidates(model, sorted(candidates, key=lambda c: sum(s.snap_err_mm for s in c.stops)))
     solve_datum(model)

@@ -32,15 +32,35 @@ The buildings vary in layout, wall construction and size, and in language and un
 feet and inches). The sheets vary in how walls, doors and dimensions are drawn, lettering, scale, colour, furniture and
 installations (power, lighting, drains, underfloor heating, ventilation). Some look drawn by hand, some are blueprints.
 
-## Results (2026-12-28, `--count 12 --seed 1`)
+## Results (2026-12-28)
 
-Mean wall F1 at 50 mm, 12 sheets per condition. AI readers have not been run on these yet.
+Mean wall F1 at 50 mm. The AI reader is `agy:gemini-4-neon-low` with `--looks 1`. "Before" and "after" are the measuring
+code before and after it learned to flatten paper, scored on the same saved model answers.
 
-| Reader | print | web | scan | copy | folded | binder | all |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Line tracing (`scan2cad.cad.convert --no-ai`) | 0.44 | 0.24 | 0.20 | 0.15 | 0.24 | 0.15 | 0.24 |
+| `--count 12 --seed 1` | print | web | scan | copy | folded | binder |
+| --- | --- | --- | --- | --- | --- | --- |
+| Line tracing (`scan2cad.cad.convert --no-ai`) | 0.44 | 0.24 | 0.20 | 0.15 | 0.24 | 0.15 |
+| AI reader, before | 0.67 | 0.72 | 0.63 | 0.60 | 0.65 | 0.48 |
+| AI reader, after | 0.94 | 0.95 | 0.96 | 0.77 | 0.90 | 0.93 |
 
-Tracing scores 0.22 on the real sheets, so the two sets are about equally hard for it.
+Tracing was run on all 12 sheets per condition; the AI reader on all 12 for `folded` and `binder`, and on plans 00 to 05
+for the rest. The code was improved while looking at this set, so these numbers flatter it. A set it had not seen, except that the last
+row fixes a fault found on it:
+
+| `--count 8 --seed 77` | scan | folded | binder |
+| --- | --- | --- | --- |
+| AI reader, before | 0.69 | 0.52 | 0.43 |
+| AI reader, after | 0.94 | 0.84 | 0.82 |
+| AI reader, after, and plans skewed by a misplaced paper corner squared up | 0.94 | 0.86 | 0.91 |
+
+## Whose mistake is it?
+
+`oracle.py` answers in the model's place, from the truth, with as much noise as you ask for. What is still wrong then
+is the fault of our own code. It costs no model quota, and it also reports how flat the paper came out.
+
+```bash
+python -m bench.sheets.oracle --noise 1 --only folded --only binder
+```
 
 ## Files
 
