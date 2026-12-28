@@ -29,7 +29,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from scan2cad.cad.dxf import iter_polygons
-from scan2cad.cad.plan import DimChain, Opening as PlanOpening, Plan, Room as PlanRoom, Text, Wall as PlanWall, wall_solids
+from scan2cad.cad.plan import DimChain, Opening as PlanOpening, Plan, Room as PlanRoom, Text, Wall as PlanWall, wall_polygons, wall_solids
 from scan2cad.cad.scene import FIXTURE_KINDS, Fixture, parse_module_width
 
 SCHEMA_VERSION = 1
@@ -714,14 +714,14 @@ class DatumModel:
 
     def derive_rooms(self, fallback_footprint: Polygon | None = None) -> list[Polygon]:
         """Derive enclosed room polygons from wall spans, free walls, and optional open-plan zone dividers."""
-        wall_polys = []
+        solid_walls = []
         for wid in list(self.walls) + list(self.free_walls):
             pw = self.wall_as_plan_wall(wid)
             if pw.length >= 1.0:
-                wall_polys.append(pw.polygon())
-        if not wall_polys:
+                solid_walls.append(pw)
+        if not solid_walls:
             return []
-        union = unary_union(wall_polys)
+        union = unary_union(wall_polygons(solid_walls))
         closed_union = union.buffer(5.0, join_style="mitre")
         filled = unary_union([Polygon(p.exterior) for p in iter_polygons(closed_union)])
         use_fb = (

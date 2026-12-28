@@ -264,6 +264,9 @@ function el(tag, attrs, parent) {
 }
 const pts = (ring) => ring.map(p => p.join(",")).join(" ");
 
+// An angle in degrees with at most one decimal, a length in whole mm.
+const valueText = (kind, v) => kind === "angle" ? `${Math.round(v * 10) / 10}°` : `${Math.round(v)}`;
+
 function dimensionsHtml(d) {
   const role = (c) => c.derived ? ["follows", "Follows from the other dimensions. Change it and it decides instead."]
     : c.priority === "reference" ? [`off by ${Math.round(c.residual_mm)}`, "Does not fit the other dimensions, so it is only a check."]
@@ -272,12 +275,14 @@ function dimensionsHtml(d) {
     <div class="segrow">
       <span title="${esc(c.stops_label)}"><b>${esc(c.construction ? "" : c.id)}</b> <span class="muted">${esc(c.stops_label.slice(0, 26))}</span></span>
       <span class="row" style="gap:4px">
-        <input type="text" class="dinput" style="width:62px" data-dcid="${esc(c.id)}" data-didx="0" value="${Math.round(c.values_mm[0])}" title="Press Enter to change it">
+        <input type="text" class="dinput" style="width:62px" data-dcid="${esc(c.id)}" data-didx="0" value="${valueText(c.kind, c.values_mm[0])}" title="Press Enter to change it">
         ${c.construction ? "" : `<span class="muted small" title="${esc(role(c)[1])}">${role(c)[0]}</span>
         <button data-ddel="${esc(c.id)}" title="Remove this dimension" style="padding:1px 5px;font-size:11px">×</button>`}
       </span>
     </div>`;
-  const printed = d.constraints.filter(c => !c.construction), extra = d.constraints.filter(c => c.construction && c.kind === "distance");
+  const printed = d.constraints.filter(c => !c.construction), extra = d.constraints.filter(c => c.construction && c.kind !== "thickness");
+  const groups = [["Construction dimensions, not on the drawing", c => c.kind === "distance"], ["Doors and windows", c => c.kind.startsWith("opening")],
+                  ["Angles and loose wall ends", c => c.kind === "angle" || c.kind.startsWith("wall_")]];
   return `
     <section>
       <h3>Dimensions</h3>
@@ -288,8 +293,8 @@ function dimensionsHtml(d) {
         <select id="fixedside"><option value="start" ${fixedSide === "start" ? "selected" : ""}>left and bottom</option>
         <option value="end" ${fixedSide === "end" ? "selected" : ""}>right and top</option></select></label>
       <div style="margin-top:6px; max-height:240px; overflow-y:auto">${printed.map(row).join("") || `<div class="small muted">No printed dimensions were found.</div>`}</div>
-      ${extra.length ? `<details style="margin-top:8px"><summary>Construction dimensions, not on the drawing (${extra.length})</summary>
-        <div style="margin-top:6px">${extra.map(row).join("")}</div></details>` : ""}
+      ${groups.map(([title, mine]) => [title, extra.filter(mine)]).filter(([, list]) => list.length).map(([title, list]) => `
+        <details style="margin-top:8px"><summary>${title} (${list.length})</summary><div style="margin-top:6px">${list.map(row).join("")}</div></details>`).join("")}
       <details style="margin-top:8px"><summary>Wall thicknesses (${d.thickness_classes.length})</summary>
         <div style="margin-top:6px">${d.thickness_classes.map(t => `
           <div class="segrow"><span>${t.role === "exterior" ? "Outer" : "Inner"} walls <span class="muted">${esc(t.id)}</span></span>
@@ -314,10 +319,11 @@ function drawMarks(g, sw) {
     if (m.kind === "distance") {
       const c = MARK_COLOR[m.role], [u, v] = m.to, dash = m.role === "decides" ? {} : { "stroke-dasharray": `${5 * px},${3 * px}` };
       el("line", { x1: x, y1: y, x2: u, y2: v, stroke: c, "stroke-width": sw * 0.8, ...dash }, g);
-      const up = Math.abs(x - u) < Math.abs(y - v);
-      const cx = (x + u) / 2, cy = (y + v) / 2;
+      let turn = Math.atan2(v - y, u - x) * 180 / Math.PI;
+      if (turn >= 89.9) turn -= 180; else if (turn < -90.1) turn += 180;
+      const [cx, cy] = labelPlace(m);
       const text = m.role === "derived" ? `(${Math.round(m.mm)})` : Math.round(m.mm);
-      label(up ? cx - 8 * px : cx, up ? cy : cy - 8 * px, text, c, 11, up ? -90 : 0);
+      label(cx, cy, text, c, m.small ? 9 : 11, turn);
       for (const [a, b] of [m.at, m.to]) el("circle", { cx: a, cy: b, r: 2.2 * px, fill: c }, g);
     } else if (m.kind === "in_line") {
       el("line", { x1: x, y1: y, x2: m.to[0], y2: m.to[1], stroke: "#7c3aed", "stroke-width": sw * 0.7, "stroke-dasharray": `${2 * px},${4 * px}` }, g);
@@ -327,17 +333,27 @@ function drawMarks(g, sw) {
   }
 }
 
-function changeDimension(m) {
-  const v = prompt(`New length in mm (now ${Math.round(m.mm)}):`, Math.round(m.mm));
-  if (v && v.trim() && v.trim() !== String(Math.round(m.mm))) runDatumEdit({ op: "set_constraint_value", id: m.id, value: v.trim(), fixed: fixedSide });
+// Where the label of a dimension or angle goes: beside the middle of its line.
+function labelPlace(m) {
+  if (m.kind === "angle") return m.at;
+  const px = 1 / view.k, dx = m.to[0] - m.at[0], dy = m.to[1] - m.at[1], n = Math.hypot(dx, dy);
+  const [sx, sy] = n < 1e-6 ? [0, -1] : Math.abs(dx) < Math.abs(dy) ? [-Math.abs(dy) / n, dx * Math.sign(dy) / n] : [dy * Math.sign(dx) / n, -Math.abs(dx) / n];
+  const off = (m.small ? 7 : 8) * px;
+  return [(m.at[0] + m.to[0]) / 2 + sx * off, (m.at[1] + m.to[1]) / 2 + sy * off];
 }
 
-// A dimension label in the constraints layer near p, if any.
+function changeDimension(m) {
+  const now = valueText(m.kind, m.kind === "angle" ? m.deg : m.mm);
+  const v = prompt(m.kind === "angle" ? `New angle to level, in degrees (now ${now}):` : `New length in mm (now ${now}):`, now);
+  if (v && v.trim() && v.trim() !== now) runDatumEdit({ op: "set_constraint_value", id: m.id, value: v.trim(), fixed: fixedSide });
+}
+
+// A dimension or angle label in the constraints layer near p, if any.
 function markAt(p) {
   let best = null, near = 14 / view.k;
   for (const m of (showMarks && job.datum?.marks) || []) {
-    if (m.kind !== "distance") continue;
-    const d = Math.hypot((m.at[0] + m.to[0]) / 2 - p[0], (m.at[1] + m.to[1]) / 2 - p[1]);
+    if (m.kind !== "distance" && m.kind !== "angle") continue;
+    const [x, y] = labelPlace(m), d = Math.hypot(x - p[0], y - p[1]);
     if (d < near) { near = d; best = m; }
   }
   return best;

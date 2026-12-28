@@ -206,7 +206,7 @@ def _datum_summary(res: Result) -> dict | None:
                 "derived": dc.derived,
                 "values_mm": [round(v, 1) for v in dc.values_mm],
                 "stops_label": " → ".join(
-                    f"{s.target_id}.{s.face}" if s.kind == "wall_face" else s.target_id for s in dc.stops
+                    f"{s.target_id}.{s.face}" if s.kind in ("wall_face", "wall_end") else s.target_id for s in dc.stops
                 ),
                 "residual_mm": round(sc.constraint_residuals_mm.get(cid, sc.reference_residuals_mm.get(cid, 0.0)), 2),
                 "source": dc.provenance.source,
@@ -551,6 +551,13 @@ async def edit_job(jid: str, req: EditRequest):
     return out
 
 
+def _parse_degrees(text: str) -> float | None:
+    try:
+        return float(str(text).strip().removesuffix("°").replace(",", "."))
+    except ValueError:
+        return None
+
+
 def _edit_constraints(res: Result, req: DatumEditRequest) -> str:
     """A changed dimension or thickness on a plan that is edited directly. It stays fully constrained."""
     dm = res.datum
@@ -559,9 +566,9 @@ def _edit_constraints(res: Result, req: DatumEditRequest) -> str:
         raise HTTPException(404, f"Unknown constraint '{req.id}'.")
     c = dm.constraints[cid]
     if req.op in ("set_constraint_value", "set_thickness_class"):
-        value = parse_length_mm(req.value) if req.value is not None else None
+        value = (_parse_degrees if c.kind == "angle" else parse_length_mm)(req.value) if req.value is not None else None
         if value is None:
-            raise HTTPException(400, f"Could not parse length '{req.value}'.")
+            raise HTTPException(400, f"Could not parse {'angle' if c.kind == 'angle' else 'length'} '{req.value}'.")
         note = set_dimension(dm, cid, value, req.fixed)
     elif req.op == "delete_constraint" and not c.construction:
         release(dm)
