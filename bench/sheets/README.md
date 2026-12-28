@@ -52,6 +52,7 @@ row fixes a fault found on it:
 | AI reader, before | 0.69 | 0.52 | 0.43 |
 | AI reader, after | 0.94 | 0.84 | 0.82 |
 | AI reader, after, and plans skewed by a misplaced paper corner squared up | 0.94 | 0.86 | 0.91 |
+| The same answers, with the folds' height worked out and the paper corners moved onto the paper's edges | - | 0.89 | 0.96 |
 
 ## Whose mistake is it?
 

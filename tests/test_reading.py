@@ -342,6 +342,65 @@ def test_a_plan_skewed_by_a_misplaced_paper_corner_is_squared_up():
     assert upright(reading(jitter=3), sheets.Sheet(img, None)) is None  # a square plan is left alone
 
 
+def test_folds_are_taken_out_of_a_photo_and_paper_corners_are_found():
+    """A sheet with two folds, seen at an angle from close by, so that one part of it is squeezed and another stretched."""
+    from scan2cad.reading.corners import refine_corners
+    from scan2cad.reading.relief import find_relief
+
+    w, h = 1400.0, 1000.0  # the sheet, in its own units
+    eye, focal = np.array([700.0, 1300.0, 1500.0]), 1900.0
+    down = np.array([700.0, 500.0, 0.0]) - eye
+    down /= np.linalg.norm(down)
+    right = np.array([1.0, 0.0, 0.0])
+    look = np.column_stack([right, np.cross(down, right), down])
+
+    def seen(p):
+        rise = 45 * np.exp(-np.abs(p[:, 0] - 470) / 120) - 35 * np.exp(-np.abs(p[:, 1] - 520) / 110)
+        rise = rise * np.clip(np.minimum(np.minimum(p[:, 0], w - p[:, 0]), np.minimum(p[:, 1], h - p[:, 1])) / 60, 0, 1)
+        v = (np.column_stack([p, rise]) - eye) @ look
+        return v[:, :2] / v[:, 2:] * focal + [1050, 800]
+
+    photo = np.full((1600, 2100), 90, np.uint8)
+    rim = np.array([[0, 0], [w, 0], [w, h], [0, h]])
+    corners = seen(rim)
+    cv2.fillPoly(photo, [np.vstack([seen(a + np.linspace(0, 1, 60)[:, None] * (b - a))
+                                    for a, b in zip(rim, np.roll(rim, -1, axis=0))]).round().astype(int)], 225)
+    for i, size in ((0, (w, h)), (1, (h, w))):
+        for at in np.linspace(60, size[0] - 60, 12):
+            along = np.linspace(50, size[1] - 50, 200)
+            line = np.column_stack([np.full(200, at), along] if i == 0 else [along, np.full(200, at)])
+            for piece in range(0, 200, 25):  # drawn in dashes, like the many short lines of a plan
+                cv2.polylines(photo, [(seen(line[piece:piece + 23]) * 16).round().astype(np.int32)], False, 20, 2, cv2.LINE_AA, 4)
+
+    guess = corners + [[14, -9], [-12, 10], [9, 15], [-10, -12]]
+    better = refine_corners(photo, guess)
+    assert np.linalg.norm(better - corners, axis=1).max() < 5 < np.linalg.norm(guess - corners, axis=1).min()
+
+    there = cv2.getPerspectiveTransform(np.float32(corners), np.float32(rim))
+    unfold = find_relief(photo, there, (int(w), int(h)))
+    pts = np.stack(np.meshgrid(np.linspace(150, w - 150, 12), np.linspace(150, h - 150, 9)), -1).reshape(-1, 2)
+    folded = cv2.perspectiveTransform(seen(pts)[None].astype(np.float32), there)[0].astype(float)
+    off = lambda q: np.sqrt((((q - q.mean(0)) - (pts - pts.mean(0))) ** 2).sum(1).mean())  # noqa: E731
+    assert off(unfold(folded)) < 0.4 * off(folded)
+    assert find_relief(np.full((1600, 2100), 200, np.uint8), there, (int(w), int(h))) is None  # nothing drawn
+
+
+def test_a_bent_plan_without_dimensions_keeps_its_size():
+    from scan2cad.reading.flatten import find_bend
+
+    plan = measure(reading(jitter=3, dims=[]), draw(), 0.1, 100)
+    rng, t = np.random.default_rng(4), np.linspace(0, 1, 20)
+    plan.traces = []
+    for at in np.linspace(0, 1, 9):  # every line leans its own way
+        lean = rng.normal(0, 200, 2)
+        plan.traces += [np.column_stack([at * 10000 + lean[0] * (t - 0.5), t * 8000]),
+                        np.column_stack([t * 10000, at * 8000 + lean[1] * (t - 0.5)])]
+    ends = np.array(plan.outline.exterior.coords)
+    moved = find_bend(plan)(ends)
+    for i in (0, 1):
+        assert np.polyfit(ends[:, i], moved[:, i], 1)[0] == pytest.approx(1, abs=0.006)  # 0.96 and 0.98 when left to shrink
+
+
 @pytest.mark.parametrize("shade", [0, 130])
 def test_filled_walls_keep_both_faces(shade):
     img = draw()

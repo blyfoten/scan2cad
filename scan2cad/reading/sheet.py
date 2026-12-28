@@ -11,6 +11,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from scan2cad.reading.corners import refine_corners
+from scan2cad.reading.relief import camera, find_relief
 from scan2cad.reading.schema import PAPER_SIZES
 
 PDF_DPI = 300  # 0.085 mm of paper per pixel: about 4 mm in a 1:50 drawing
@@ -18,6 +20,7 @@ MM_PER_INCH = 25.4
 NEGATIVE = 0.8  # an image with more dark than this is a blueprint or a negative: light lines on a dark ground
 MAX_SKEW = 0.06  # slope; steeper lines are not meant to be level or plumb
 MIN_SKEW = 0.0008  # 1 px over a 1250 px wall
+ISO_SHAPE = 0.05  # paper of unknown size whose sides are this close to 1 : 1.41 is taken to be A-something
 
 
 @dataclass
@@ -26,6 +29,7 @@ class Sheet:
     paper_mm_per_px: float | None  # None for images whose paper size is unknown
     rough_paper: bool = False  # True when the paper size was worked out from a photo, good to about 1 %
     to_file: Callable[[np.ndarray], np.ndarray] = staticmethod(lambda p: p)  # N x 2 pixels here -> pixels of the file
+    unfold: Callable[[np.ndarray], np.ndarray] | None = None  # pixels here -> where they belong on paper without folds
 
     @property
     def size(self) -> tuple[int, int]:
@@ -79,11 +83,12 @@ def straighten(sheet: Sheet, photo: dict) -> Sheet:
 
     photo is the model's answer to prompts.PHOTO, with points in sheet pixels.
     """
-    gray, mm_per_px, to_file = sheet.gray, sheet.paper_mm_per_px, sheet.to_file
+    gray, mm_per_px, to_file, unfold = sheet.gray, sheet.paper_mm_per_px, sheet.to_file, None
     corners = np.array([[p["x"], p["y"]] for p in photo["paper_corners"]], np.float32)
     if len(corners) == 4 and cv2.isContourConvex(corners) and cv2.contourArea(corners) > 0.3 * gray.size:
         middle = corners.mean(0)
         corners = corners[np.argsort(np.arctan2(corners[:, 1] - middle[1], corners[:, 0] - middle[0]))]
+        corners = refine_corners(gray, corners)
         sides = [float(np.linalg.norm(b - a)) for a, b in pairwise([*corners, corners[0]])]
         w, h = max(sides[0], sides[2]), max(sides[1], sides[3])
         if photo["paper_size"] in PAPER_SIZES:
@@ -91,16 +96,31 @@ def straighten(sheet: Sheet, photo: dict) -> Sheet:
             px = max(w, h)
             w, h = (px, px * short / long) if w > h else (px * short / long, px)
             mm_per_px = long / px
+        else:
+            w, h = _paper_shape(corners, w, h, sheet.size)
         w, h = round(w), round(h)
         flat = np.array([[0, 0], [w, 0], [w, h], [0, h]], np.float32)
         there = cv2.getPerspectiveTransform(corners, flat)
+        unfold = find_relief(gray, there, (w, h))
         gray = cv2.warpPerspective(gray, there, (w, h), flags=cv2.INTER_AREA, borderValue=255)
         to_file = _then(to_file, np.linalg.inv(there))
     turns = ["up", "right", "down", "left"].index(photo["text_top_points"])  # quarter turns anticlockwise
     h, w = gray.shape
     unturn = [np.eye(3), [[0, -1, w - 1], [1, 0, 0], [0, 0, 1]], [[-1, 0, w - 1], [0, -1, h - 1], [0, 0, 1]],
               [[0, 1, 0], [-1, 0, h - 1], [0, 0, 1]]][turns]
-    return Sheet(np.ascontiguousarray(np.rot90(gray, turns)), mm_per_px, mm_per_px is not None, _then(to_file, np.array(unturn)))
+    return Sheet(np.ascontiguousarray(np.rot90(gray, turns)), mm_per_px, mm_per_px is not None, _then(to_file, np.array(unturn)),
+                 unfold and _then(unfold, np.array(unturn)))
+
+
+def _paper_shape(corners: np.ndarray, w: float, h: float, photo: tuple[int, int]) -> tuple[float, float]:
+    """Width and height of paper of unknown size. Seen at an angle, one pair of sides looks too short for the other."""
+    there = cv2.getPerspectiveTransform(corners, np.array([[0, 0], [w, 0], [w, h], [0, h]], np.float32))
+    across, down = camera(there, photo)[2]
+    ratio = w * across / (h * down)
+    iso = math.sqrt(2) if ratio > 1 else 1 / math.sqrt(2)
+    if abs(ratio / iso - 1) < ISO_SHAPE:
+        ratio = iso
+    return (w, w / ratio) if w > h else (h * ratio, h)
 
 
 def _then(to_file, m: np.ndarray):
@@ -118,7 +138,7 @@ def square_up(sheet: Sheet, box: tuple[float, float, float, float], margin: floa
     """
     x0, y0, x1, y1 = _with_margin(sheet, box, margin)
     gray = sheet.gray[y0:y1, x0:x1]
-    to_file = _then(sheet.to_file, np.array([[1, 0, x0], [0, 1, y0], [0, 0, 1]]))
+    crop = np.array([[1, 0, x0], [0, 1, y0], [0, 0, 1]])
     h, w = gray.shape
     shrink = min(1.0, 2000 / max(h, w))
     small = cv2.resize(gray, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
@@ -132,19 +152,23 @@ def square_up(sheet: Sheet, box: tuple[float, float, float, float], margin: floa
         near = np.abs(s) < MAX_SKEW
         s, weight = s[near], np.abs(d[near, along])
         if len(s) < 6:
-            return Sheet(gray, sheet.paper_mm_per_px, sheet.rough_paper, to_file)
+            return _part(sheet, gray, crop)
         order = np.argsort(s)
         slopes.append(float(s[order][np.searchsorted(np.cumsum(weight[order]), weight.sum() / 2)]))
     if max(map(abs, slopes)) < MIN_SKEW:
-        return Sheet(gray, sheet.paper_mm_per_px, sheet.rough_paper, to_file)
+        return _part(sheet, gray, crop)
     level, plumb = slopes
     tilt = np.array([[1, plumb], [level, 1]]) / np.sqrt([1 + level ** 2, 1 + plumb ** 2])
     back = np.linalg.inv(tilt)
     middle = np.array([w / 2, h / 2])
     move = np.hstack([back, (middle - back @ middle)[:, None]])
     gray = cv2.warpAffine(gray, move, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    to_file = _then(to_file, np.linalg.inv(np.vstack([move, [0, 0, 1]])))
-    return Sheet(gray, sheet.paper_mm_per_px, sheet.rough_paper, to_file)
+    return _part(sheet, gray, crop @ np.linalg.inv(np.vstack([move, [0, 0, 1]])))
+
+
+def _part(sheet: Sheet, gray: np.ndarray, m: np.ndarray) -> Sheet:
+    """A picture made from the sheet, whose pixels go to those of the sheet through the 3 x 3 matrix m."""
+    return Sheet(gray, sheet.paper_mm_per_px, sheet.rough_paper, _then(sheet.to_file, m), sheet.unfold and _then(sheet.unfold, m))
 
 
 def _with_margin(sheet: Sheet, box, margin: float) -> tuple[int, int, int, int]:

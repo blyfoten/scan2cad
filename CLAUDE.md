@@ -88,7 +88,9 @@ It does not use `FloorPlanReconstructor` or anything else in the pipeline above.
 `reading/`: a vision model returns room, outline and opening positions (`schema.py`, `prompts.py`,
 `models.py`); `measure.py` moves each edge onto the nearest drawn line, picks the scale from the note,
 dimensions or room areas, and lists what does not add up; `pipeline.py` shows the model those problems once.
-Walls are the space between the rooms, not something the model lists. `flatten.py` straightens photographed
+Walls are the space between the rooms, not something the model lists. `corners.py` moves the paper corners the
+model gives onto the real edges of the paper, and `relief.py` works out how high folded paper stands off the table from
+how the drawn lines bend, which also tells how much each part is stretched. `flatten.py` straightens photographed
 paper: it follows the wall lines piece by piece, bends the picture until they are straight and as long as the printed
 dimensions say, and measures again. `to_cad.py` cuts that space into walls and hands over a `DatumModel`. Changing a prompt or a schema
 invalidates `.reading_cache/`, so the next benchmark run costs model quota.
