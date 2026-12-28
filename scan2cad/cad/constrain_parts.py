@@ -61,16 +61,18 @@ def _i(dm: DatumModel, w: WallSpan) -> int:
     return 0 if dm.axes[w.axis_id].orientation == "h" else 1
 
 
-def _touching(dm: DatumModel, p, t: float, orientations: str = "vh") -> WallSpan | None:
-    """The level or plumb wall that a wall end at p lies in or against."""
+def _touching(dm: DatumModel, p, t: float, orientations: str = "vh", only: str | None = None) -> WallSpan | None:
+    """The level or plumb wall that a wall end at p lies in or against; with `only`, just whether it is that wall."""
     found = [(abs(p[1 - i] - at), w.id) for o, i in (("v", 1), ("h", 0)) if o in orientations for w, at, wt, lo, hi in _spans(dm, o)
-             if abs(p[1 - i] - at) <= (wt + t) / 2 + 1 and lo - t / 2 - 1 <= p[i] <= hi + t / 2 + 1]
+             if only in (None, w.id) and abs(p[1 - i] - at) <= (wt + t) / 2 + 1 and lo - t / 2 - 1 <= p[i] <= hi + t / 2 + 1]
     return dm.walls[min(found)[1]] if found else None
 
 
-def _against(dm: DatumModel, p, t: float) -> FreeWall | None:
+def _against(dm: DatumModel, p, t: float, only: str | None = None) -> FreeWall | None:
     """The wall at an angle that a wall end at p lies in or against."""
     for f in dm.free_walls.values():
+        if only not in (None, f.id):
+            continue
         a, u, length = _line(dm, f.id)
         s = min(max(float(np.dot(p - a, u)), 0.0), length)
         if np.linalg.norm(a + u * s - p) <= (f.thickness_mm + t) / 2 + 1:
@@ -252,7 +254,7 @@ def _one_angled(dm: DatumModel, out: Parts, f: FreeWall, placed: list[str], foll
     out.steps.append(put_angled)
     for name, wall in ((one, host), (two, host2)):
         if wall is not None:
-            _must_meet(out, f.id, wall.id, lambda name=name: _touching(dm, getattr(f, name), f.thickness_mm))
+            _must_meet(out, f.id, wall.id, lambda name=name, h=wall.id: _touching(dm, getattr(f, name), f.thickness_mm, only=h))
 
 
 def _must_meet(out: Parts, wid: str, other: str, met: Callable[[], object]) -> None:
@@ -313,7 +315,7 @@ def _end_on_angled(dm: DatumModel, out: Parts, w: WallSpan, end: WallEnd, f: Fre
                 _set_end(dm, end, now + p[i] - was)
         out.steps.append(put)
         n = 0 if end is w.start else 1
-        _must_meet(out, w.id, f.id, lambda: _against(dm, np.array(dm.wall_endpoints_mm(w.id)[n]), dm.wall_thickness(w.id)))
+        _must_meet(out, w.id, f.id, lambda: _against(dm, np.array(dm.wall_endpoints_mm(w.id)[n]), dm.wall_thickness(w.id), only=f.id))
 
 
 def _end_on_end(dm: DatumModel, out: Parts, w: WallSpan, name: str, p, done: list[WallSpan], i: int, t: float) -> bool:

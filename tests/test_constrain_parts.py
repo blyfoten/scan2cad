@@ -172,3 +172,15 @@ def test_the_web_app_takes_an_angle(res):
     summary = _datum_summary(res)
     assert next(c for c in summary["constraints"] if c["id"] == angle)["values_mm"] == [50.5]
     assert next(m for m in summary["marks"] if m["id"] == angle)["deg"] == 50.5
+
+
+def test_an_angled_wall_may_not_end_up_on_another_wall(res):
+    """Moved past the end of the wall it stops at, it would touch a wall in line with that one instead."""
+    left, _, bottom, _ = corner(res)
+    y = bottom + 3000
+    dm = with_walls(res, ((left, y), (left + 1500, y)), ((left + 1800, y), (left + 3400, y)), ((left, y - 1200), (left + 1000, y))).datum
+    angle = next(c.id for c in dm.constraints.values() if c.kind == "angle")
+    before = dm.to_dict(False)
+    with pytest.raises(EditError, match="no longer reach"):
+        set_dimension(dm, angle, 26)  # 2460 mm along, on the second wall
+    assert dm.to_dict(False) == before
