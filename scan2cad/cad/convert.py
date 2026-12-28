@@ -23,6 +23,7 @@ from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from scan2cad.cad import ai
+from scan2cad.cad.constrain import constrain
 from scan2cad.cad.datum import DatumModel, PageTransform, lift_from_plan
 from scan2cad.cad.datum_solver import solve_datum
 from scan2cad.cad.dim_chains import (_eval_faceref, _snap_coord_to_model, extract_dim_chain_candidates,
@@ -644,6 +645,8 @@ def result_from_datum(dm: DatumModel, gray: np.ndarray | None = None) -> Result:
                        or not tr.scale_source else 0.9),
                  [], WallResult([], ink, np.zeros_like(gray), pen, thickest, "parametric plan", np.zeros_like(gray)), [],
                  ai={"rooms": names}, warnings=notes, datum=dm, direct=True)
+    if not any(c.construction for c in dm.constraints.values()):  # saved before plans were fully constrained
+        constrain(dm)
     sync_from_datum(res)
     return res
 

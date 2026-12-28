@@ -27,6 +27,7 @@ from shapely.ops import unary_union
 
 from scan2cad.cad import agent_agy, agent_cc, ai
 from scan2cad.cad.agent import Session, apply_edits, run_agent
+from scan2cad.cad.constrain import constrain, marks, release, set_dimension
 from scan2cad.cad.convert import (Options, Prepared, Result, analyze_prepared, build_datum_model, prepare,
                               result_from_datum,
                               sync_from_datum, sync_from_scene)
@@ -37,6 +38,7 @@ from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter
                           sliding_door_symbol, window_symbol)
 from scan2cad.cad.feedback import FeedbackLog, latest_feedback
 from scan2cad.cad.layers import DEFAULT_LAYERS, Category
+from scan2cad.cad.plan_edit import EditError
 from scan2cad.cad.residual import compute_residual
 from scan2cad.cad.plan import wall_solids
 from scan2cad.cad.scene import Scene
@@ -156,6 +158,10 @@ def _datum_summary(res: Result) -> dict | None:
         "total_vars": sc.total_vars,
         "remaining_dof": sc.remaining_dof,
         "max_hard_residual_mm": round(max((abs(v) for v in sc.constraint_residuals_mm.values()), default=0.0), 2),
+        "direct": res.direct,
+        "marks": [{**m, "at": [_r(v) for v in dm.transform.to_px(*m["at"])],
+                   **({"to": [_r(v) for v in dm.transform.to_px(*m["to"])]} if "to" in m else {})}
+                  for m in marks(dm)] if res.direct else [],
         "conflicts": [
             {"constraint_ids": list(c.constraint_ids), "max_residual_mm": round(c.max_residual_mm, 2), "message": c.message}
             for c in sc.conflicts
@@ -196,6 +202,8 @@ def _datum_summary(res: Result) -> dict | None:
                 "kind": dc.kind,
                 "orientation": dc.orientation,
                 "priority": dc.priority,
+                "construction": dc.construction,
+                "derived": dc.derived,
                 "values_mm": [round(v, 1) for v in dc.values_mm],
                 "stops_label": " → ".join(
                     f"{s.target_id}.{s.face}" if s.kind == "wall_face" else s.target_id for s in dc.stops
@@ -378,7 +386,9 @@ async def calibrate(jid: str, cal: Calibration):
         def rescale() -> None:
             _push_history(job, kind="datum")
             tr = job.result.datum.transform
+            release(job.result.datum)
             job.result.datum.rescale(cal.mm / d / tr.mean_scale)
+            constrain(job.result.datum)
             tr.scale_source = "user"
             job.result.scale.source, job.result.scale.confidence = "user", 1.0
             sync_from_datum(job.result)
@@ -514,6 +524,7 @@ class DatumEditRequest(BaseModel):
     priority: str | None = None
     delta_mm: float | None = None
     target_mm: float | None = None
+    fixed: str = "start"  # the side of the building that stays in place: "start" (left, bottom) or "end" (right, top)
 
 
 def _push_history(job: Job, kind: str = "scene") -> None:
@@ -540,6 +551,29 @@ async def edit_job(jid: str, req: EditRequest):
     return out
 
 
+def _edit_constraints(res: Result, req: DatumEditRequest) -> str:
+    """A changed dimension or thickness on a plan that is edited directly. It stays fully constrained."""
+    dm = res.datum
+    cid = f"K_{req.id}" if req.op == "set_thickness_class" else req.id
+    if cid not in dm.constraints:
+        raise HTTPException(404, f"Unknown constraint '{req.id}'.")
+    c = dm.constraints[cid]
+    if req.op in ("set_constraint_value", "set_thickness_class"):
+        value = parse_length_mm(req.value) if req.value is not None else None
+        if value is None:
+            raise HTTPException(400, f"Could not parse length '{req.value}'.")
+        note = set_dimension(dm, cid, value, req.fixed)
+    elif req.op == "delete_constraint" and not c.construction:
+        release(dm)
+        del dm.constraints[cid]
+        constrain(dm)
+        note = f"Deleted dimension {cid}"
+    else:
+        raise HTTPException(400, "This can't be changed on a fully constrained plan.")
+    sync_from_datum(res)
+    return note
+
+
 @app.post("/api/jobs/{jid}/datum/edit")
 async def datum_edit(jid: str, req: DatumEditRequest):
     """Live parametric editing of datum constraints, axis positions, and thickness classes."""
@@ -554,6 +588,12 @@ async def datum_edit(jid: str, req: DatumEditRequest):
         assert dm is not None
         _push_history(job, kind="datum")
         op = req.op
+        if res.direct:
+            try:
+                return _edit_constraints(res, req)
+            except (HTTPException, EditError) as e:
+                job.history.pop()  # nothing changed
+                raise e if isinstance(e, HTTPException) else HTTPException(400, f"Not done: {e}.")
         if op == "set_constraint_value":
             if not req.id or req.id not in dm.constraints:
                 raise HTTPException(404, f"Unknown constraint '{req.id}'.")

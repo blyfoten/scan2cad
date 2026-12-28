@@ -30,7 +30,8 @@ python -m scan2cad.cad.convert saved.d2c.json out.dxf                           
 ```
 
 In the web app you can compare the plan with the drawing, edit walls, openings and dimensions, download DXF, DWG or
-`.d2c.json`, and open a saved `.d2c.json` again. "Correct with AI agent" lets a model compare the plan with the drawing
+`.d2c.json`, and open a saved `.d2c.json` again. Plans read by AI are fully constrained: change one dimension and the rest of the plan follows. The Constraints layer
+shows what holds the plan together. "Correct with AI agent" lets a model compare the plan with the drawing
 and correct it; Undo takes back the whole run. Layers are named `A-VAGG-YTTER`, `A-DORR`, `A-FONSTER` and so on.
 DWG files are in AutoCAD 2000 format and hold the same as the DXF. If you edit a dimension in a DWG, the CAD program
 redraws it in the Standard dimension style with 2.5 mm text; set that style's overall scale (DIMSCALE) to 100 first.

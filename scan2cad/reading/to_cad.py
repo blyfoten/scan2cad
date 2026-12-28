@@ -17,8 +17,8 @@ from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 
 from scan2cad.cad import plan as cad
+from scan2cad.cad.constrain import constrain
 from scan2cad.cad.datum import DatumModel, FaceRef, PageTransform, ZoneDivider, lift_from_plan
-from scan2cad.cad.datum_solver import solve_datum
 from scan2cad.cad.dim_chains import DimChainCandidate, DimStopCandidate, promote_candidates
 from scan2cad.reading.measure import Plan
 
@@ -343,7 +343,7 @@ def to_datum(plan: Plan, filename: str = "") -> DatumModel:
             stops = [DimStopCandidate(at / k, at, ref, err) for at, (ref, err) in zip(sorted(ends), faces)]
             candidates.append(DimChainCandidate(orientation, 0.0, stops, [float(value)], [f"{value:g}"], 0.9, "reading"))
     promote_candidates(model, sorted(candidates, key=lambda c: sum(s.snap_err_mm for s in c.stops)))
-    solve_datum(model)
+    constrain(model)
     return model
 
 

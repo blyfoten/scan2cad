@@ -278,7 +278,7 @@ def test_a_reading_becomes_a_parametric_plan():
     flat = model.compile_to_plan()
     assert len(flat.walls) == 5 and not model.free_walls
     assert sorted(r.name for r in flat.rooms) == ["LEFT", "RIGHT"]
-    assert [c.priority for c in model.constraints.values()] == ["hard", "hard"]
+    assert [c.priority for c in model.constraints.values() if not c.construction] == ["hard", "hard"]
     x0, y0, x1, y1 = flat.bounds()
     assert (x1 - x0, y1 - y0) == pytest.approx((10000, 8000), abs=0.15)  # the printed dimensions
     door = next(o for o in flat.openings if o.kind == "door")
@@ -440,7 +440,7 @@ def test_saved_plans_open_again_and_can_be_edited(tmp_path, monkeypatch):
     client = TestClient(web.app)
     saved = (tmp_path / "house.d2c.json").read_bytes()
     job = client.post("/api/convert", files={"file": ("house.d2c.json", saved)}).json()
-    assert len(job["walls_meta"]) == 5 and not job["traced"] and len(job["datum"]["constraints"]) == 2
+    assert len(job["walls_meta"]) == 5 and not job["traced"] and sum(not c["construction"] for c in job["datum"]["constraints"]) == 2
     width = next(c for c in job["datum"]["constraints"] if c["values_mm"] == [10000])
     size = lambda j: [max(p[i] for w in j["walls_meta"] for p in (w["a"], w["b"])) - min(  # noqa: E731
         p[i] for w in j["walls_meta"] for p in (w["a"], w["b"])) for i in (0, 1)]
@@ -456,7 +456,7 @@ def test_saved_plans_open_again_and_can_be_edited(tmp_path, monkeypatch):
     more = client.post(url + "/edit", json={"actions": [{"op": "add_wall", "x0": a[0], "y0": a[1], "x1": b[0], "y1": b[1],
                                                          "thickness_mm": 100}]}).json()
     assert len(more["walls_meta"]) > 5, more.get("edit_notes")
-    assert sorted(c["values_mm"][0] for c in more["datum"]["constraints"]) == [8000, 10500]
+    assert sorted(c["values_mm"][0] for c in more["datum"]["constraints"] if not c["construction"]) == [8000, 10500]
     assert "RIGHT" in {r["name"] for r in more["rooms"]}
     assert len(client.post(url + "/undo").json()["walls_meta"]) == 5
     half = client.post(url + "/calibrate", json={"p1": [0, 0], "p2": [1000, 0], "mm": 500 * k}).json()
