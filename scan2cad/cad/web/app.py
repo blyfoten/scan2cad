@@ -26,7 +26,7 @@ from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
 from scan2cad.cad import agent_agy, agent_cc, ai
-from scan2cad.cad.agent import DATUM_EDIT_OPS, Session, apply_edit, recompute_rooms, run_agent
+from scan2cad.cad.agent import Session, apply_edits, run_agent
 from scan2cad.cad.convert import (Options, Prepared, Result, analyze_prepared, build_datum_model, prepare,
                               result_from_datum,
                               sync_from_datum, sync_from_scene)
@@ -209,6 +209,18 @@ def _datum_summary(res: Result) -> dict | None:
     }
 
 
+def _agent_blocked(job: Job) -> str | None:
+    """Why the AI agent can not work on this plan, if it can not."""
+    if job.prep is None and not job.result.page.ink.any():
+        return "A saved plan holds no picture of the drawing, so there is nothing to compare it with. Read the drawing again to use the agent."
+    return None
+
+
+def _not_while_agent_works(job: Job) -> None:
+    if job.agent and job.agent["running"]:
+        raise HTTPException(409, "The AI agent is working on this plan. Wait until it is done; its result would replace your change.")
+
+
 def summary(jid: str, job: Job) -> dict:
     res = job.result
     plan = res.plan
@@ -230,6 +242,7 @@ def summary(jid: str, job: Job) -> dict:
         "id": jid,
         "filename": job.filename,
         "traced": job.prep is not None,
+        "agent_blocked": _agent_blocked(job),
         "plans": [{"id": s, "title": JOBS[s].title or f"Plan {i}"} for i, s in enumerate(job.siblings, 1) if s in JOBS],
         "width": W,
         "height": H,
@@ -357,6 +370,7 @@ class Calibration(BaseModel):
 @app.post("/api/jobs/{jid}/calibrate")
 async def calibrate(jid: str, cal: Calibration):
     job = _job(jid)
+    _not_while_agent_works(job)
     d = math.dist(cal.p1, cal.p2)
     if d < 5 or cal.mm <= 0:
         raise HTTPException(400, "Pick two points further apart and enter a positive distance.")
@@ -381,6 +395,7 @@ async def calibrate(jid: str, cal: Calibration):
 @app.post("/api/jobs/{jid}/reset-scale")
 async def reset_scale(jid: str):
     job = _job(jid)
+    _not_while_agent_works(job)
     if job.prep is None:
         _push_history(job, kind="datum")
         pages = job.result.page.pages
@@ -400,9 +415,7 @@ def get_job(jid: str):
 
 def _agent_thread(jid: str, job: Job, backend: str) -> None:
     state = job.agent
-    session = Session(job.prep, params=deepcopy(job.opts.params), user_scale=job.opts.user_scale)
-    if backend == "api":  # the Claude Code backend's MCP server keeps its own feedback log
-        session.feedback = FeedbackLog(job.filename, "api")
+    session = None
 
     def on_event(e: dict) -> None:
         if e["type"] == "tool":  # keep the log readable: tool name plus its key arguments
@@ -412,7 +425,8 @@ def _agent_thread(jid: str, job: Job, backend: str) -> None:
                  "actions": len(e["input"].get("actions", []))}
         state["events"].append(e)
         if session.result is not None and e["type"] in ("result", "turn"):
-            job.result = session.result  # the page shows each new reconstruction as it arrives
+            # Edits change a plan in place, so the page gets a copy that stays whole while it is drawn.
+            job.result = deepcopy(session.result) if session.corrects else session.result  # the page shows each new reconstruction as it arrives
             state["version"] += 1
         if e["type"] == "done":
             state.update(
@@ -424,22 +438,30 @@ def _agent_thread(jid: str, job: Job, backend: str) -> None:
             if e.get("issues"):
                 state["issues"] = list(e["issues"])
 
+    before = job.result
     try:
+        session = (Session.for_plan(job.result) if job.prep is None
+                   else Session(job.prep, params=deepcopy(job.opts.params), user_scale=job.opts.user_scale))
+        if backend == "api":  # the MCP server of the other backends keeps its own feedback log
+            session.feedback = FeedbackLog(job.filename, "api")
+        prep = session.prep
         if backend == "claude-code":
-            agent_cc.run_agent_claude_code(job.prep, on_event, session=session, drawing=job.filename)
+            agent_cc.run_agent_claude_code(prep, on_event, session=session, drawing=job.filename)
         elif backend == "agy-neon":
-            agent_agy.run_agent_agy(job.prep, on_event, session=session, model="gemini-4-neon-high", drawing=job.filename)
+            agent_agy.run_agent_agy(prep, on_event, session=session, model="gemini-4-neon-high", drawing=job.filename)
         elif backend == "agy-neon-xhigh":
-            agent_agy.run_agent_agy(job.prep, on_event, session=session, model="gemini-4-neon-xhigh", drawing=job.filename)
+            agent_agy.run_agent_agy(prep, on_event, session=session, model="gemini-4-neon-xhigh", drawing=job.filename)
         else:
-            run_agent(job.prep, on_event, session=session)
+            run_agent(prep, on_event, session=session)
         job.result = session.result
         job.opts = Options(use_ai=job.opts.use_ai, page=job.opts.page, user_scale=session.user_scale,
                            params=session.params)
     except Exception as e:
         state["events"].append({"type": "error", "text": f"{type(e).__name__}: {e}"})
     finally:
-        fb = session.feedback.dir if session.feedback else getattr(session, "feedback_dir", None)
+        if job.prep is None and job.result.datum.to_dict(False) != before.datum.to_dict(False):
+            job.history.append(("datum", before.scene, before.scale, before.datum))  # one Undo takes back the whole run
+        fb = session and (session.feedback.dir if session.feedback else getattr(session, "feedback_dir", None))
         state["feedback_dir"] = str(fb) if fb else None
         state["running"] = False
         state["version"] += 1
@@ -449,8 +471,8 @@ def _agent_thread(jid: str, job: Job, backend: str) -> None:
 def start_agent(jid: str, backend: str = "agy-neon"):
     """backend: "agy-neon" (default) | "agy-neon-xhigh" | "claude-code" | "api"."""
     job = _job(jid)
-    if job.prep is None:
-        raise HTTPException(400, "The agent only works on traced drawings so far, not on AI readings or saved plans.")
+    if _agent_blocked(job):
+        raise HTTPException(400, _agent_blocked(job))
     if backend == "claude-code":
         st = agent_cc.status()
         if not st["available"]:
@@ -506,17 +528,11 @@ def _push_history(job: Job, kind: str = "scene") -> None:
 async def edit_job(jid: str, req: EditRequest):
     """Apply parametric Scene / Datum edits (walls, openings, fixtures, axes, constraints) and re-solve."""
     job = _job(jid)
+    _not_while_agent_works(job)
 
     def _run():
-        _push_history(job)
-        notes = [apply_edit(job.result, a) for a in req.actions]
-        has_scene = any(a.get("op") not in DATUM_EDIT_OPS for a in req.actions)
-        has_datum = any(a.get("op") in DATUM_EDIT_OPS for a in req.actions)
-        if has_scene and (not has_datum or req.actions[-1].get("op") not in DATUM_EDIT_OPS):
-            recompute_rooms(job.result)
-            if job.result.datum is not None:
-                build_datum_model(job.result, filename=job.filename, extract_chains=False)
-        return notes
+        _push_history(job, kind="datum" if job.result.direct else "scene")
+        return apply_edits(job.result, req.actions, by="user", filename=job.filename)
 
     notes = await run_in_threadpool(_run)
     out = summary(jid, job)
@@ -528,6 +544,7 @@ async def edit_job(jid: str, req: EditRequest):
 async def datum_edit(jid: str, req: DatumEditRequest):
     """Live parametric editing of datum constraints, axis positions, and thickness classes."""
     job = _job(jid)
+    _not_while_agent_works(job)
 
     def _run() -> str:
         res = job.result
@@ -616,6 +633,7 @@ async def datum_edit(jid: str, req: DatumEditRequest):
 async def undo_job(jid: str):
     """Undo the last parametric Scene or Datum edit."""
     job = _job(jid)
+    _not_while_agent_works(job)
     if not job.history:
         raise HTTPException(400, "Nothing to undo.")
 

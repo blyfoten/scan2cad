@@ -32,6 +32,7 @@ from scan2cad.cad.dxf import iter_polygons, plan_to_dxf
 from scan2cad.cad.ocr import parse_mm, read_text
 from scan2cad.cad.openings import WallPx, find_openings
 from scan2cad.cad.plan import DimChain, Opening, Plan, Room, Text, Wall, wall_solids
+from scan2cad.cad.plan_edit import as_scene
 from scan2cad.cad.raster import Page, Word, binarize, load, pen_width, render_vectors
 from scan2cad.cad.scale import PAPER_MM, Scale, initial_scale, prior_scale, refine_with_outline
 from scan2cad.cad.scene import Scene
@@ -124,6 +125,7 @@ class Result:
     scene: Scene | None = None
     solve_report: SolveReport | None = None
     datum: DatumModel | None = None
+    direct: bool = False  # read by AI or opened from a file: `datum` is the source and is edited directly (plan_edit.py)
 
     def to_mm(self, x: float, y: float) -> tuple[float, float]:
         H = self.page.gray.shape[0]
@@ -641,7 +643,7 @@ def result_from_datum(dm: DatumModel, gray: np.ndarray | None = None) -> Result:
                  Scale(tr.sx, tr.sy, tr.scale_source, 0.3 if tr.scale_source.startswith(("typical", "room areas that"))
                        or not tr.scale_source else 0.9),
                  [], WallResult([], ink, np.zeros_like(gray), pen, thickest, "parametric plan", np.zeros_like(gray)), [],
-                 ai={"rooms": names}, warnings=notes, datum=dm)
+                 ai={"rooms": names}, warnings=notes, datum=dm, direct=True)
     sync_from_datum(res)
     return res
 
@@ -696,7 +698,7 @@ def sync_from_datum(res: Result) -> None:
                   "confidence": res.scale.confidence, "notes": res.scale.notes},
         "style": res.walls.style, "skew_deg": res.page.skew_deg,
     })
-    res.scene = Scene.from_result(res)
+    res.scene = as_scene(res.datum) if res.direct else Scene.from_result(res)
     res.scene.edited = True
     if res.plan.walls:
         H, W = res.page.gray.shape

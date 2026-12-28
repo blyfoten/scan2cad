@@ -420,7 +420,9 @@ def snap_segment_to_ink(
     by = p0_px[1] + dy * ts
 
     half_t = max(1.0, thickness_px / 2.0)
-    offsets = np.arange(-search_px, search_px + 1, dtype=float)
+    r_int = max(1, int(round(half_t)))
+    # Look half a thickness past the shifts that are allowed, or the faces of an outlined wall are never seen.
+    offsets = np.arange(-search_px - r_int, search_px + r_int + 1, dtype=float)
     # Sample ink density along each parallel offset line.
     profile = np.zeros(len(offsets), dtype=float)
     for i, off in enumerate(offsets):
@@ -433,8 +435,9 @@ def snap_segment_to_ink(
     # Score each candidate centerline shift by combining solid fill + parallel-face response.
     best_off, best_score = 0.0, 0.0
     base_score = 0.0
-    r_int = max(1, int(round(half_t)))
     for i, off in enumerate(offsets):
+        if abs(off) > search_px:
+            continue
         lo = max(0, i - r_int)
         hi = min(len(offsets), i + r_int + 1)
         solid_resp = float(profile[lo:hi].mean())

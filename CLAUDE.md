@@ -104,15 +104,19 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
 - `dwg.py` translates the drawing `dxf.py` builds into a DWG with ezdwg. A new entity type in `plan_to_doc()` needs a
   branch in `dwg._add()`, or the DWG export raises.
 - `convert.py` traces lines without AI; `result_from_datum()` wraps a finished plan (an AI reading or a saved
-  file) for the web app. Such jobs have `Job.prep = None`, and the refinement agent does not work on them yet.
-- `scene.py` and `solver.py` are the older scene graph. Wall and opening edits still go through it and are then
+  file) for the web app. Such jobs have `Job.prep = None`, and `Result.direct` is set.
+- `plan_edit.py` edits those plans straight on the `DatumModel`: one edit, one solve, and nothing else may move. An edit
+  that can't be done raises `EditError` and changes nothing. Never send a direct plan through `Scene` to edit it: that
+  lifts all walls again and splits them.
+- `agent.py` lets a model correct either kind. `Session.for_plan(res)` gives it a copy of a direct plan, with its own
+  prompt and tools (`PLAN_SYSTEM`, `PLAN_EDITS`, `PLAN_TOOLS`). A saved plan opened without its picture can't be corrected.
+- `scene.py` and `solver.py` are the older scene graph. Wall and opening edits on traced drawings still go through it and are then
   lifted into a new `DatumModel`; `carry_over()` moves constraints and dividers across. Datum edits
   (`DATUM_EDIT_OPS`) must not be followed by `recompute_rooms()`, which would overwrite solved positions.
 - Tolerances are in mm or derived from scale, never tuned to one drawing. Swedish, metric and imperial
   conventions live in `PROFILES` and `cad/standards/*.yaml`.
 
-Next steps: edit walls directly on the `DatumModel` and drop `scene.py`, let the agent work on AI readings,
-drag axes and dimensions in the web app, remove the first pipeline (ask the owner first).
+Next steps: edit traced drawings directly on the `DatumModel` too and drop `scene.py`, drag axes and dimensions in the web app, remove the first pipeline (ask the owner first).
 
 Never commit real drawings: this repository is public and they can show private people's names and addresses.
 
