@@ -32,7 +32,7 @@ from scan2cad.cad.dwg import write_plan
 from scan2cad.cad.dxf import iter_polygons, plan_to_dxf
 from scan2cad.cad.ocr import parse_mm, read_text
 from scan2cad.cad.openings import WallPx, find_openings
-from scan2cad.cad.plan import DimChain, Opening, Plan, Room, Text, Wall, wall_solids
+from scan2cad.cad.plan import DimChain, Opening, Plan, Room, Text, Wall, wall_polygons, wall_solids
 from scan2cad.cad.plan_edit import as_scene
 from scan2cad.cad.raster import Page, Word, binarize, load, pen_width, render_vectors
 from scan2cad.cad.scale import PAPER_MM, Scale, initial_scale, prior_scale, refine_with_outline
@@ -271,7 +271,7 @@ def footprint_mm(res: Result):
 def add_rooms(plan: Plan, res: Result) -> None:
     if not plan.walls:
         return
-    union = unary_union([w.polygon() for w in plan.walls])
+    union = unary_union(wall_polygons(plan.walls))
     # Spaces enclosed by walls; where an exterior wall was not recognised the building outline
     # closes the room instead, so one missing wall does not make every room leak outside.
     filled = unary_union([Polygon(p.exterior) for p in iter_polygons(union)])  # walls plus what they enclose
@@ -577,7 +577,7 @@ def sync_from_scene(res: Result, run_solver: bool = True) -> SolveReport | None:
     # residual-diff and overview cropping reflect wall edits instead of stale raster contours.
     if res.scene.edited and res.plan.walls:
         H, W = res.page.gray.shape
-        union = unary_union([w.polygon() for w in res.plan.walls]).buffer(5.0, join_style="mitre")
+        union = unary_union(wall_polygons(res.plan.walls)).buffer(5.0, join_style="mitre")
         filled = unary_union([Polygon(p.exterior) for p in iter_polygons(union)])
         if not filled.is_empty:
             new_fp = np.zeros((H, W), np.uint8)
@@ -705,7 +705,7 @@ def sync_from_datum(res: Result) -> None:
     res.scene.edited = True
     if res.plan.walls:
         H, W = res.page.gray.shape
-        union = unary_union([w.polygon() for w in res.plan.walls]).buffer(5.0, join_style="mitre")
+        union = unary_union(wall_polygons(res.plan.walls)).buffer(5.0, join_style="mitre")
         filled = unary_union([Polygon(p.exterior) for p in iter_polygons(union)])
         if not filled.is_empty:
             new_fp = np.zeros((H, W), np.uint8)

@@ -99,6 +99,8 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
 
 - `datum.py` is the plan format (`.d2c.json`): axes, thickness classes, walls hung on axes, openings, rooms,
   constraints. Keep it pure data. `compile_to_plan()` gives the flat `plan.py` model that `dxf.py` writes.
+- `plan.wall_polygons()` shapes walls together: corners with an angled wall are mitred on the bisector, and an angled wall is cut
+  where it ends against another. `Wall.polygon()` is one wall on its own; don't union those for a plan with angled walls.
 - `datum_solver.py` solves in three tiers: printed (`hard`), then `soft`, then image evidence. A lower tier can
   never move a higher one. Conflicts are reported, never averaged away or clamped.
 - `dwg.py` translates the drawing `dxf.py` builds into a DWG with ezdwg. A new entity type in `plan_to_doc()` needs a
