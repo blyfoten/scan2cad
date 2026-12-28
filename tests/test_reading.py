@@ -297,21 +297,57 @@ def test_a_real_angled_wall_keeps_its_angle():
         assert min(abs(turned - 60), abs(turned - 30)) < 0.5
 
 
-def test_bent_paper_is_straightened():
-    from shapely import transform
+def test_bent_and_stretched_paper_is_straightened():
+    """The picture curls, and is 6 % too wide. The walls must still end up straight and as long as the dimensions say."""
+    from scan2cad.reading.flatten import settle
 
-    from scan2cad.reading.flatten import flatten
+    def curl(p):
+        x, y = p[..., 0], p[..., 1]
+        return np.stack([1.06 * x + 14 * np.sin(y / 450), y + 16 * np.sin(x / 600) + 0.006 * x], -1)
 
-    plan = measure(reading(), draw(), MM_PER_PX / 50, 50)
-    curl = lambda c: c + np.column_stack([0.02 * (c[:, 1] - 4000), 60 * np.sin(c[:, 0] / 2500)])  # noqa: E731
-    plan.outline = transform(plan.outline, curl)
-    plan.walls = transform(plan.walls, curl)
-    for thing in plan.rooms + plan.openings:
-        thing.shape = transform(thing.shape, curl)
-    slant = lambda p: max(min(abs(b - a)) for r in p.rooms  # noqa: E731
-                          for a, b in zip(np.array(r.shape.exterior.coords), np.array(r.shape.exterior.coords)[1:]))
-    assert slant(plan) > 100
-    assert slant(flatten(plan)) < 25
+    flat = draw()
+    grid = np.stack(np.meshgrid(np.arange(3100), np.arange(2700)), -1).astype(float)
+    source = grid.copy()
+    for _ in range(12):
+        source += grid - curl(source)
+    bent = cv2.remap(flat, *(source[..., i].astype(np.float32) for i in (0, 1)), cv2.INTER_LINEAR, borderValue=255)
+    dims = [*GOOD_DIMS, (10000, (0, 8000), (10000, 8000)), (8000, (10000, 0), (10000, 8000)),
+            (5650, (300, 4000), (5950, 4000)), (3650, (6050, 4000), (9700, 4000))]
+    answer = map_points(reading(jitter=4, dims=dims), lambda x, y: tuple(curl(np.array([x, y]))))
+    plan = settle(answer, sheets.Sheet(bent, None))
+    x0, y0, x1, y1 = plan.outline.bounds
+    assert (x1 - x0, y1 - y0) == (pytest.approx(10000, abs=60), pytest.approx(8000, abs=60))
+    for line in plan.traces:
+        # 16 px of curl is 160 mm from crest to trough. A single point may sit on the wall's other face.
+        assert min(np.ptp(np.percentile(line, (10, 90), axis=0), axis=0)) < 45
+    # What was measured can still be found in the file it came from.
+    corner = plan.sheet.to_file(np.array([plan.origin_px], float))[0]
+    assert corner == pytest.approx(curl(np.array(px((0, 0)))), abs=8)
+
+
+@pytest.mark.parametrize("shade", [0, 130])
+def test_filled_walls_keep_both_faces(shade):
+    img = draw()
+    solid = np.zeros_like(img)
+    cv2.fillPoly(solid, [np.int32([px(p) for p in ring]) for ring in (OUTLINE, LEFT, RIGHT)], 255)
+    img[(solid > 0) & (img > shade)] = shade
+    img = cv2.GaussianBlur(img, (0, 0), 1.5)
+    plan = measure(reading(jitter=7), img, MM_PER_PX / 50, 50)
+    # The pen stroke around the fill belongs to the wall, so its faces are about 10 mm further out than drawn.
+    assert plan.outline.area / 1e6 == pytest.approx(80, abs=0.6)
+    assert [r.shape.area / 1e6 for r in plan.rooms] == pytest.approx([41.81, 27.01], abs=0.45)
+
+
+def test_many_dimensions_beat_the_note_of_a_resized_print():
+    dims = [*GOOD_DIMS, (5650, (300, 4000), (5950, 4000)), (3650, (6050, 4000), (9700, 4000)), (7400, (300, 300), (300, 7700))]
+    plan = measure(reading(areas=(None, None), dims=dims), draw(), MM_PER_PX / 50, 47)
+    assert plan.scale_source == "dimensions" and plan.mm_per_px == pytest.approx(MM_PER_PX, rel=0.003)
+    assert any("resized" in p for p in plan.problems)
+
+
+def test_blueprints_are_read_as_dark_on_light(tmp_path):
+    cv2.imwrite(str(tmp_path / "blue.png"), 255 - draw())
+    assert np.array_equal(sheets.load(tmp_path / "blue.png").gray, draw())
 
 
 def test_saved_plans_open_again_and_can_be_edited(tmp_path, monkeypatch):
