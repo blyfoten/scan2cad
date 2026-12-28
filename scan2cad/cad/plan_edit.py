@@ -726,7 +726,8 @@ def _stay(dm: DatumModel, axes: dict[str, float], sizes: dict[str, float]) -> No
             _evidence(dm, x)
     for k, c in dm.thickness_classes.items():
         if k in sizes and abs(c.thickness_mm - sizes[k]) > 0.1:
-            c.thickness_mm = c.measured_mm = sizes[k]
+            dm.set_thickness(k, sizes[k])
+            c.measured_mm = sizes[k]
 
 
 def apply(dm: DatumModel, a: dict, ink: np.ndarray | None = None, by: str = "agent") -> str:

@@ -12,8 +12,10 @@ import pytest
 
 from scan2cad.cad import plan_edit
 from scan2cad.cad.agent import PLAN_TOOLS, Session, apply_edits, checks, list_items, run_tool
+from scan2cad.cad.datum import WallEnd
 from scan2cad.cad.dxf import door_symbol
-from scan2cad.reading.to_cad import to_result
+from scan2cad.cad.plan import wall_solids
+from scan2cad.reading.to_cad import _close_corners, to_result
 from test_reading import MM_PER_PX, px, reading_with_swing
 
 SIZE = (10000, 8000)
@@ -105,6 +107,31 @@ def test_a_printed_dimension_holds_its_wall_and_the_note_says_so(res):
     width = next(c.id for c in res.datum.constraints.values() if c.values_mm == [10000])
     note, = apply_edits(res, [{"op": "modify_constraint", "id": width, "values_mm": ["10.2 m"]}])
     assert size(res)[0] == pytest.approx(10200, abs=0.5)
+
+
+def test_corners_stay_flush_when_a_dimension_changes_the_wall_thickness(res):
+    walls = {w.id: w for w in res.plan.walls if w.exterior}
+    left, right = min(walls, key=lambda i: walls[i].a[0] + walls[i].b[0]), max(walls, key=lambda i: walls[i].a[0] + walls[i].b[0])
+    inside = SIZE[0] - 2 * walls[left].thickness - 40  # so each outer wall must be 20 mm thicker
+    apply_edits(res, [{"op": "add_constraint", "kind": "distance", "wall_a": left, "face_a": "inner",
+                       "wall_b": right, "face_b": "inner", "mm": inside}])
+    assert res.plan.wall(left).thickness == pytest.approx(walls[left].thickness + 20, abs=0.5)
+    shape = wall_solids([w for w in res.plan.walls if w.exterior])[0]
+    x0, y0, x1, y1 = shape.bounds
+    assert (x1 - x0, y1 - y0) == pytest.approx(SIZE, abs=0.3)
+
+
+def test_an_outer_wall_ends_at_the_wall_it_meets_not_at_the_nearest_axis(res):
+    dm = res.datum
+    top = max((w for w in dm.walls.values() if w.exterior and dm.axes[w.axis_id].orientation == "h"), key=lambda w: dm.axes[w.axis_id].pos_mm)
+    left = min((w for w in dm.walls.values() if w.exterior and dm.axes[w.axis_id].orientation == "v"), key=lambda w: dm.axes[w.axis_id].pos_mm)
+    a, b = dm.wall_endpoints_mm(top.id)
+    name = "start" if a[0] < b[0] else "end"
+    setattr(top, name, WallEnd(free_mm=min(a[0], b[0]) - 30))  # sticks out 30 mm, and would not follow the corner
+    _close_corners(dm)
+    assert getattr(top, name).axis_id == left.axis_id
+    x0, y0, x1, y1 = wall_solids([w for w in dm.compile_to_plan().walls if w.exterior])[0].bounds
+    assert (x1 - x0, y1 - y0) == pytest.approx(SIZE, abs=0.3)
 
 
 def test_a_misspelt_field_is_reported_not_ignored(res):

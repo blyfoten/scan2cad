@@ -501,6 +501,17 @@ class DatumModel:
         t = self.thickness_classes[w.thickness_class_id].thickness_mm
         return ax.pos_mm + w.face_coeff(face) * t
 
+    def set_thickness(self, class_id: str, thickness_mm: float) -> None:
+        """Change a thickness class. Wall ends that lie half a thickness in from a crossing wall's face stay flush with it."""
+        c = self.thickness_classes[class_id]
+        half, change = c.thickness_mm / 2, (thickness_mm - c.thickness_mm) / 2
+        for w in self.walls.values():
+            if w.thickness_class_id == class_id:
+                for end in (w.start, w.end):
+                    if end.axis_id and abs(abs(end.offset_mm) - half) < 0.1 * half:
+                        end.offset_mm += math.copysign(change, end.offset_mm)
+        c.thickness_mm = thickness_mm
+
     def _end_coord_along(self, host: Axis, end: WallEnd, wall_t: float) -> float:
         """Resolve a `WallEnd` into a scalar coordinate along `host.tangent`."""
         if end.axis_id is not None and end.axis_id in self.axes:

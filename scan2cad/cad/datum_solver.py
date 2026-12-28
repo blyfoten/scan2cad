@@ -352,7 +352,7 @@ def solve_datum(model: DatumModel, hard_tol_mm: float = 0.5) -> SolveCache:
     for tid in tc_ids:
         tc = model.thickness_classes[tid]
         val = float(u_final[vmap[("thickness", tid)]])
-        tc.thickness_mm = val
+        model.set_thickness(tid, val)
         if val < 20.0 or val > 1000.0:
             thickness_violations.append(
                 f"Thickness class {tid} ({tc.role}) solved to implausible {val:.1f} mm (measured {tc.measured_mm:.0f} mm)"

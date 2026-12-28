@@ -280,6 +280,31 @@ def _measured_faces(model: DatumModel, orientation: str, ends: list[float], valu
     return best and [near[0][best[1]][1:], near[1][best[2]][1:]]
 
 
+def _close_corners(model: DatumModel) -> None:
+    """End each outer wall at the outside of the outer wall it meets, whichever axis lies nearest, so that the building
+    keeps its size when the dimensions are made exact."""
+    spans = {}
+    for w in model.walls.values():
+        if w.exterior and w.outer_sign and model.axes[w.axis_id].orientation in ("v", "h"):
+            v = model.axes[w.axis_id].orientation == "v"
+            a, b = model.wall_endpoints_mm(w.id)
+            spans[w.id] = v, a[0 if v else 1], a[1 if v else 0], b[1 if v else 0], model.wall_thickness(w.id)
+    for wid, (v, centre, a, b, t) in spans.items():
+        for name, at, out in (("start", a, math.copysign(1, a - b)), ("end", b, math.copysign(1, b - a))):
+            gaps = {}
+            for oid, (ov, _, lo, hi, ot) in spans.items():
+                other = model.walls[oid]
+                if ov != v and other.outer_sign == out and min(lo, hi) - ot <= centre <= max(lo, hi) + ot:
+                    gap = abs(model.wall_face_mm(oid, "outer") - (at + out * t / 2))
+                    if gap < 0.5 * max(t, ot):
+                        gaps[gap] = other
+            if gaps:
+                end = getattr(model.walls[wid], name)
+                other = gaps[min(gaps)]
+                end.axis_id, end.free_mm = other.axis_id, None
+                end.offset_mm = model.wall_face_mm(other.id, "outer") - out * t / 2 - model.axes[other.axis_id].pos_mm
+
+
 def to_datum(plan: Plan, filename: str = "") -> DatumModel:
     """The reading as a solved parametric plan. Printed dimensions that fit each other are made exact."""
     flat = to_plan(plan)
@@ -296,6 +321,7 @@ def to_datum(plan: Plan, filename: str = "") -> DatumModel:
         for end in (w.start, w.end):
             if end.axis_id and abs(abs(end.offset_mm) - half) < 0.1 * half:
                 end.offset_mm = math.copysign(half, end.offset_mm)
+    _close_corners(model)
     span = max(plan.outline.bounds[2], plan.outline.bounds[3])
     for line in _dividers(flat, 0.005 * span):
         did = model.next_id("D")
