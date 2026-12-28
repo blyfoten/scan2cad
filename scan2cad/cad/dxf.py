@@ -86,22 +86,18 @@ def window_symbol(wall: Wall, o: Opening) -> list[tuple[Pt, Pt]]:
 
 
 def sliding_door_symbol(wall: Wall, o: Opening) -> list[tuple[Pt, Pt]]:
-    """Jambs plus two staggered overlapping sliding panels inside the wall."""
+    """Jambs and sill lines plus two panels that overlap in the middle, each on its own track."""
     ux, uy = wall.direction
     nx, ny = -uy, ux
     cx, cy = o.center(wall)
     h, t = o.width / 2, wall.thickness / 2
-    segs = []
-    for k in (-1, 1):
-        px, py = cx + k * ux * h, cy + k * uy * h
-        segs.append(((px - nx * t, py - ny * t), (px + nx * t, py + ny * t)))
-    # Two overlapping leaf tracks (55% each, offset across wall thickness)
-    p1_a = (cx - ux * h + nx * t * 0.2, cy - uy * h + ny * t * 0.2)
-    p1_b = (cx + ux * (h * 0.1) + nx * t * 0.2, cy + uy * (h * 0.1) + ny * t * 0.2)
-    p2_a = (cx - ux * (h * 0.1) - nx * t * 0.2, cy - uy * (h * 0.1) - ny * t * 0.2)
-    p2_b = (cx + ux * h - nx * t * 0.2, cy + uy * h - ny * t * 0.2)
-    segs.extend([(p1_a, p1_b), (p2_a, p2_b)])
-    return segs
+
+    def box(a0: float, a1: float, b0: float, b1: float) -> list[tuple[Pt, Pt]]:
+        """Outline from a0 to a1 along the wall and b0 to b1 across it."""
+        p = [(cx + ux * a + nx * b, cy + uy * a + ny * b) for a, b in ((a0, b0), (a1, b0), (a1, b1), (a0, b1))]
+        return list(zip(p, p[1:] + p[:1]))
+
+    return box(-h, h, -t, t) + box(-h, 0.1 * h, 0, 0.3 * t) + box(-0.1 * h, h, -0.3 * t, 0)
 
 
 def garage_door_symbol(wall: Wall, o: Opening) -> list[tuple[Pt, Pt]]:
@@ -141,7 +137,7 @@ def new_doc() -> ezdxf.document.Drawing:
     return doc
 
 
-def plan_to_dxf(plan: Plan, out: Path) -> None:
+def plan_to_doc(plan: Plan) -> ezdxf.document.Drawing:
     doc = new_doc()
     msp = doc.modelspace()
     L = {cat: {"layer": name} for cat, name in DEFAULT_LAYERS.items()}
@@ -202,4 +198,8 @@ def plan_to_dxf(plan: Plan, out: Path) -> None:
             angle = 0 if abs(q[1] - p[1]) < 1e-6 else 90
             msp.add_linear_dim(base=base, p1=p, p2=q, angle=angle, dimstyle="EZDXF", override=DIM_OVERRIDE,
                                dxfattribs=L[Category.DIMENSION]).render()
-    doc.saveas(out)
+    return doc
+
+
+def plan_to_dxf(plan: Plan, out: Path) -> None:
+    plan_to_doc(plan).saveas(out)

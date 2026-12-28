@@ -12,9 +12,8 @@ from shapely.ops import unary_union
 
 from bench.sheets.drawing import RGB, Drawing
 from bench.sheets.house import INCH, House, Space
-from bench.sheets.symbols import FURNITURE, Pen
-from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter_polygons, sliding_door_symbol,
-                              window_symbol)
+from bench.sheets.symbols import FURNITURE, Pen, sliding_door_symbol
+from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter_polygons, window_symbol)
 from scan2cad.cad.layers import DEFAULT_LAYERS, Category
 from scan2cad.cad.plan import Pt, wall_solids
 
