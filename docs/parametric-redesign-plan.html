@@ -1,0 +1,887 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scan2cad — Parametric Datum-Axis CAD Redesign Plan</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --paper: #ffffff;
+    --ink: #17202a;
+    --muted: #5a6675;
+    --line: #dde2e8;
+    --accent: #0f766e;
+    --accent-soft: #e6f4f1;
+    --blue: #1d6fa5;
+    --green: #2c8a4b;
+    --amber: #c97a16;
+    --red: #c93b3b;
+    --purple: #7c4dbd;
+    --code-bg: #151b23;
+    --code-fg: #e6edf3;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.55;
+  }
+  header {
+    background: linear-gradient(135deg, #0f172a 0%, #134e4a 100%);
+    color: #fff;
+    padding: 36px 24px 30px;
+    border-bottom: 3px solid var(--accent);
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+  header h1 { margin: 0 0 8px; font-size: 28px; font-weight: 700; letter-spacing: -0.02em; }
+  header p { margin: 0; color: #cbd5e1; max-width: 820px; font-size: 15px; }
+  .pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .pill {
+    font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+    background: rgba(255,255,255,0.12); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.2);
+  }
+  main { padding: 28px 0 64px; }
+  section.card {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 24px 26px;
+    margin-bottom: 22px;
+    box-shadow: 0 1px 3px rgba(15,23,42,0.04);
+  }
+  h2 {
+    margin: 0 0 12px;
+    font-size: 20px;
+    letter-spacing: -0.01em;
+    display: flex; align-items: center; gap: 10px;
+  }
+  h2 .num {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; border-radius: 8px;
+    background: var(--accent-soft); color: var(--accent); font-size: 14px; font-weight: 700;
+  }
+  h3 { margin: 18px 0 8px; font-size: 15px; color: var(--ink); }
+  p { margin: 0 0 12px; color: #2b3642; }
+  ul, ol { margin: 0 0 12px; padding-left: 20px; }
+  li { margin-bottom: 6px; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12.5px; background: #eef2f6; padding: 1px 5px; border-radius: 4px; color: #0f172a;
+  }
+  pre {
+    background: var(--code-bg); color: var(--code-fg);
+    padding: 16px; border-radius: 10px; overflow-x: auto;
+    font-size: 12.5px; line-height: 1.5; margin: 10px 0;
+  }
+  pre code { background: none; color: inherit; padding: 0; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .grid-demo { display: grid; grid-template-columns: 1.35fr 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 900px) { .grid-2, .grid-demo { grid-template-columns: 1fr; } }
+
+  .arch-flow {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 14px 0;
+  }
+  @media (max-width: 820px) { .arch-flow { grid-template-columns: 1fr; } }
+  .stage-box {
+    border: 1px solid var(--line); border-radius: 10px; padding: 14px;
+    background: #fafbfc; position: relative;
+  }
+  .stage-box .tag {
+    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+    color: var(--accent); margin-bottom: 4px;
+  }
+  .stage-box .title { font-weight: 700; font-size: 14px; margin-bottom: 6px; }
+  .stage-box p { font-size: 12.5px; color: var(--muted); margin: 0; }
+
+  .svg-frame {
+    border: 1px solid var(--line); border-radius: 10px; background: #fcfdff;
+    background-image: radial-gradient(#e2e8f0 1px, transparent 1px);
+    background-size: 16px 16px;
+    padding: 10px; overflow: hidden;
+  }
+  .svg-frame svg { width: 100%; height: auto; display: block; }
+
+  .btn-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  button.tab {
+    border: 1px solid var(--line); background: #fff; color: var(--ink);
+    padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer;
+    transition: all 0.12s ease;
+  }
+  button.tab:hover { border-color: var(--accent); }
+  button.tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.tab.warn.active { background: var(--red); border-color: var(--red); }
+
+  .controls {
+    border: 1px solid var(--line); border-radius: 10px; padding: 14px; background: #fafbfc;
+  }
+  .ctrl-row { margin-bottom: 12px; }
+  .ctrl-row label {
+    display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 600; margin-bottom: 4px;
+  }
+  .ctrl-row input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .status-box {
+    padding: 10px 12px; border-radius: 8px; font-size: 12.5px; margin-top: 10px;
+    border-left: 4px solid var(--green); background: #eefaf2;
+  }
+  .status-box.amber { border-left-color: var(--amber); background: #fef7e8; }
+  .status-box.red { border-left-color: var(--red); background: #fdeeee; }
+  .badge {
+    display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  }
+  .b-green { background: #dcfce7; color: #166534; }
+  .b-amber { background: #fef3c7; color: #92400e; }
+  .b-red   { background: #fee2e2; color: #991b1b; }
+  .b-blue  { background: #dbeafe; color: #1e40af; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 10px 0; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #f8fafc; font-weight: 700; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+  .review-card {
+    border: 2px solid #7c4dbd;
+    background: linear-gradient(180deg, #faf7ff 0%, #ffffff 100%);
+  }
+  .review-card h2 .num { background: #efe7fb; color: #6d28d9; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>scan2cad — Parametric Datum-Axis CAD Redesign Plan</h1>
+    <p>From imperfect rasters &amp; quantized/disconnected print-to-PDF vectors to a clean, segmented, constraint-driven parametric scene (<code>.d2c.json</code>) where editing any dimension moves all connected walls, openings, rooms, and fixtures automatically.</p>
+    <div class="pill-row">
+      <span class="pill">Unified Evidence Layer</span>
+      <span class="pill">Datum Axes + Face Alignment</span>
+      <span class="pill">Portable .d2c.json IR</span>
+      <span class="pill">Hierarchical DOF Solver</span>
+      <span class="pill">~10x Fewer Agent Calls</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <!-- 1. EXECUTIVE SUMMARY -->
+  <section class="card">
+    <h2><span class="num">1</span> Why Redesign &amp; Core Architecture</h2>
+    <p>Our current <code>Scene</code> graph (<code>Node(x,y)</code> + <code>WallEdge(n0,n1)</code> + soft <code>EdgeAnchor</code> springs) proved that a connected parametric intermediate representation works, but real drawings exposed three structural leaks:</p>
+    <div class="grid-2">
+      <div>
+        <h3>Current Pain Points (Observed on Real Runs)</h3>
+        <ul>
+          <li><strong>Too many free DOFs (~120–160 coords):</strong> 60–80 independent junction nodes fighting soft pixel springs allow subtle slants, kinked T-junctions, and degree-2 wall fragmentation.</li>
+          <li><strong>Quantized PDFs fall in the crack:</strong> "Print-to-PDF" files look crisp visually, yet have 0.5–2 px coordinate quantization, non-touching corners, overlapping strokes, and scale drift.</li>
+          <li><strong>Wall &amp; clutter soup:</strong> Furniture, bed headboards, text strokes, and porch outlines enter the wall extractor and require ~100 manual cleanup edits.</li>
+          <li><strong>Thickness steps jog outer facades:</strong> Aligning centerlines instead of wall faces causes exterior facades to step when a 370 mm house wall meets a 300 mm garage wall.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Core Redesign Principles</h3>
+        <ul>
+          <li><strong>Unified Evidence Layer:</strong> Normalize both rasters and messy/quantized PDFs into one tolerance-cleaned stroke graph + 4-way semantic split (<em>Structure / Openings / Fixtures / Annotations</em>) <em>before</em> wall construction.</li>
+          <li><strong>Datum Axes + Face Alignment:</strong> Replace ~80 free nodes with ~12–20 structural axes (<code>X0..Xn</code>, <code>Y0..Ym</code>, plus angled <code>A0..Ak</code>). Walls reference axes by face (<code>min_face</code>, <code>center</code>, <code>max_face</code>).</li>
+          <li><strong>Portable Parametric IR (<code>.d2c.json</code>):</strong> First-class editable project format storing layers, axes, walls, axis-anchored openings/fixtures, open-plan zone dividers, and tiered constraints.</li>
+          <li><strong>Hierarchical Solver with Explicit DOF:</strong> Hard dims &gt; Soft room areas &gt; Weak image anchors—solving in &lt;5 ms with green/amber/red constraint diagnostics.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="arch-flow">
+      <div class="stage-box">
+        <div class="tag">Layer 1</div>
+        <div class="title">Unified Evidence</div>
+        <p>Tolerance-snap quantized PDF strokes or raster LSD edges; separate Structure, Openings, Fixtures, and Annotations upfront.</p>
+      </div>
+      <div class="stage-box">
+        <div class="tag">Layer 2</div>
+        <div class="title">Datum Axes</div>
+        <p>Cluster wall faces into 10–20 named axes (<code>X0..Xn</code>, <code>Y0..Ym</code>, angled <code>A_k</code>). Absorbs jitter &amp; quantization.</p>
+      </div>
+      <div class="stage-box">
+        <div class="tag">Layer 3</div>
+        <div class="title">Parametric .d2c.json</div>
+        <p>Walls span axes with face alignment; openings &amp; fixtures anchor to walls + axes; virtual dividers handle open-plan zones.</p>
+      </div>
+      <div class="stage-box">
+        <div class="tag">Layer 4</div>
+        <div class="title">Tiered Solver &amp; UI</div>
+        <p>Solves ~20 scalar axis positions in &lt;5 ms; live click-to-edit dimensions; explicit DOF / conflict flags; exports DXF/SVG/IFC.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. INTERACTIVE EXAMPLE 1: MESSY INPUT TO DATUM AXES -->
+  <section class="card">
+    <h2><span class="num">2</span> Example 1 — Imperfect Input → Semantic Evidence → Snapped Datum Axes</h2>
+    <p>Toggle the stages below to see how a quantized/disconnected PDF (or noisy raster scan) with corner gaps, a bed headboard touching an exterior wall, a 370→300 mm facade thickness step, and a 3 m garage door gap collapses cleanly onto <strong>4 vertical + 4 horizontal datum axes</strong>.</p>
+
+    <div class="btn-bar" id="ex1-tabs">
+      <button class="tab active" data-mode="raw">1. Messy / Quantized Input</button>
+      <button class="tab" data-mode="evidence">2. Semantic Evidence Split</button>
+      <button class="tab" data-mode="axes">3. Snapped Datum Axes + Face-Aligned Walls</button>
+    </div>
+
+    <div class="svg-frame">
+      <svg id="svg-ex1" viewBox="0 0 880 410" xmlns="http://www.w3.org/2000/svg"></svg>
+    </div>
+    <div id="ex1-caption" class="status-box amber" style="margin-top:10px"></div>
+    <div class="legend">
+      <span><i class="dot" style="background:#1d6fa5"></i> Structure (Exterior)</span>
+      <span><i class="dot" style="background:#2c8a4b"></i> Structure (Interior)</span>
+      <span><i class="dot" style="background:#d97706"></i> Openings (Door / Garage)</span>
+      <span><i class="dot" style="background:#7c4dbd"></i> Clutter / Fixtures (Filtered Pre-Wall)</span>
+      <span><i class="dot" style="background:#dc2626"></i> Datum Axes (X0..X3, Y0..Y3)</span>
+    </div>
+  </section>
+
+  <!-- 3. INTERACTIVE EXAMPLE 2: LIVE PARAMETRIC SOLVER & .D2C.JSON -->
+  <section class="card">
+    <h2><span class="num">3</span> Example 2 — Live Parametric Scene &amp; Interactive Dimension Editing</h2>
+    <p>Adjust any printed dimension or wall thickness below. Only <strong>7 scalar datum axes</strong> are solved—watch every connected wall, the <strong>flush outer-face thickness step</strong> (house → garage), centered windows, axis-anchored doors (with <code>karm</code> frames &amp; hinge side), the wall-anchored 600 mm kitchen counter, open-plan zone areas, and the live <code>.d2c.json</code> IR update simultaneously.</p>
+
+    <div class="grid-demo">
+      <div>
+        <div class="svg-frame">
+          <svg id="svg-ex2" viewBox="0 0 640 460" xmlns="http://www.w3.org/2000/svg"></svg>
+        </div>
+        <div class="legend">
+          <span><i class="dot" style="background:#1d6fa5"></i> Exterior (A-VAGG-YTTER)</span>
+          <span><i class="dot" style="background:#2c8a4b"></i> Interior (A-VAGG-INRE)</span>
+          <span><i class="dot" style="background:#d95f02"></i> Doors w/ Karm (A-DORR)</span>
+          <span><i class="dot" style="background:#984ea3"></i> Windows (A-FONSTER)</span>
+          <span><i class="dot" style="background:#6a51a3"></i> Anchored Fixture</span>
+          <span><i class="dot" style="background:#0f766e"></i> Virtual Zone Divider</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="ctrl-row">
+          <label><span>Left Room Clear Width (Dim C1)</span><span id="val-w1">4165 mm</span></label>
+          <input type="range" id="sl-w1" min="2800" max="5400" step="5" value="4165">
+        </div>
+        <div class="ctrl-row">
+          <label><span>Right Room Clear Width (Dim C2)</span><span id="val-w2">2782 mm</span></label>
+          <input type="range" id="sl-w2" min="2000" max="4200" step="5" value="2782">
+        </div>
+        <div class="ctrl-row">
+          <label><span>Upper House Depth (Dim C3)</span><span id="val-h1">3805 mm</span></label>
+          <input type="range" id="sl-h1" min="2600" max="5200" step="5" value="3805">
+        </div>
+        <div class="ctrl-row">
+          <label><span>Lower Wing Depth (Image-Anchored Y2)</span><span id="val-h2">3400 mm</span></label>
+          <input type="range" id="sl-h2" min="2400" max="4600" step="10" value="3400">
+        </div>
+        <div class="ctrl-row">
+          <label><span>Main Exterior Wall Thickness</span><span id="val-te">370 mm</span></label>
+          <input type="range" id="sl-te" min="200" max="450" step="5" value="370">
+        </div>
+        <div class="ctrl-row">
+          <label><span>Attached Garage Wall Thickness (Flush Outer!)</span><span id="val-tg">300 mm</span></label>
+          <input type="range" id="sl-tg" min="150" max="370" step="5" value="300">
+        </div>
+        <div class="btn-bar" style="margin-top:8px;margin-bottom:4px">
+          <button class="tab" id="btn-pin-y2">Pin Y2 as Hard Dim</button>
+          <button class="tab warn" id="btn-conflict">Simulate Overall Conflict (7115 mm)</button>
+          <button class="tab" id="btn-reset">Reset</button>
+        </div>
+        <div id="solver-status" class="status-box"></div>
+        <div id="room-summary" style="margin-top:10px;font-size:12.5px"></div>
+      </div>
+    </div>
+
+    <h3>Live Parametric Working Data Format (<code>.d2c.json</code>)</h3>
+    <pre><code id="json-preview"></code></pre>
+  </section>
+
+  <!-- 4. NON-ORTHOGONAL GEOMETRY & QUANTIZED VECTOR PDFS -->
+  <section class="card">
+    <h2><span class="num">4</span> Handling Non-Orthogonal Geometry &amp; Imperfect Vector PDFs</h2>
+    <div class="grid-2">
+      <div>
+        <h3>General Line Axes (Not Just 90°)</h3>
+        <p>Every axis is represented uniformly as a signed normal equation <code>n_x · x + n_y · y = d</code>:</p>
+        <ul>
+          <li><strong>Vertical axis <code>X_i</code>:</strong> <code>n = (1, 0)</code>, scalar variable <code>d = x_i</code>.</li>
+          <li><strong>Horizontal axis <code>Y_j</code>:</strong> <code>n = (0, 1)</code>, scalar variable <code>d = y_j</code>.</li>
+          <li><strong>Angled axis <code>A_k</code> (45° bay, 30° wing, chamfer):</strong> <code>n = (cos θ, sin θ)</code> with fixed or constrained angle <code>θ</code> and scalar offset <code>d</code>.</li>
+        </ul>
+        <p>Wall endpoints are exact symbolic intersections of two axes <code>intersect(axis_host, axis_from)</code> → <code>intersect(axis_host, axis_to)</code>, so even angled walls stay 100% watertight when adjacent dimensions change.</p>
+      </div>
+      <div>
+        <h3>Cleaning Imperfect / Quantized Print-to-PDF Vectors</h3>
+        <ul>
+          <li><strong>Endpoint clustering:</strong> Before pairing double lines, snap PDF endpoints within <code>max(1.5 px, 0.08 · t_min)</code> using a spatial k-d tree—healing broken corners caused by integer PDF coordinate quantization.</li>
+          <li><strong>Stroke-density pen classifier:</strong> Automatically separate structural pens from SHX vector fonts (&gt;80% tiny strokes), hatching (repetitive 45°/135° parallel bursts), and dimension ticks.</li>
+          <li><strong>Inexact print scale:</strong> Treat PDF sheet scale as a <em>Tier 3 prior</em> unless verified within &lt;1% by dimension chains; when a PDF was "fit-to-page" printed (e.g., 96.4% scale!), Tier 1 printed dimension chains automatically recover exact true scale.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. AGENT MCP API COMPARISON -->
+  <section class="card">
+    <h2><span class="num">5</span> Simplifying the Agent's MCP API (~106 Edits → ~12 Calls)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Operation</th>
+          <th>Current Node-Edge API</th>
+          <th>Redesigned Datum-Axis API</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Inspect structure</strong></td>
+          <td><code>view_drawing(mode='overlay')</code> + <code>list_items('walls')</code> (70 fragmented IDs)</td>
+          <td><code>view_drawing(mode='axes')</code> shows 10–18 named grid lines <code>X0..X8, Y0..Y6</code> directly over the scan</td>
+        </tr>
+        <tr>
+          <td><strong>Fix quantized / duplicate wall</strong></td>
+          <td><code>remove_walls</code> + <code>add_wall(x0,y0,x1,y1)</code> + <code>merge_walls</code></td>
+          <td><code>edit_axes(op='merge', ids=['X3','X4'])</code> collapses the entire spine in 1 call</td>
+        </tr>
+        <tr>
+          <td><strong>Add a missing interior spine</strong></td>
+          <td>3–5 separate <code>add_wall</code> calls (watching out for slants &amp; junction splits)</td>
+          <td><code>put_wall(axis='X4', from='Y1', to='Y5', thickness=120, align='center', layer='A-VAGG-INRE')</code></td>
+        </tr>
+        <tr>
+          <td><strong>Lock a printed dimension chain</strong></td>
+          <td>4 separate <code>add_constraint(distance)</code> calls looking up wall IDs &amp; face names</td>
+          <td><code>add_dim_chain(axis='x', stops=[['W1','min_face'], ['W2','min_face'], ['W2','max_face'], ['W3','max_face']], values_mm=[4165, 183, 2782])</code></td>
+        </tr>
+        <tr>
+          <td><strong>Stepped facade thickness</strong></td>
+          <td><code>add_constraint(kind='flush')</code> + manual node decoupling</td>
+          <td>Both walls simply specify <code>axis='X2', align='max_face'</code> (zero extra constraints!)</td>
+        </tr>
+        <tr>
+          <td><strong>Open-plan rooms</strong></td>
+          <td>Sum heuristic in checker; no way to split KÖK / ENTRÉ zones</td>
+          <td><code>put_divider(from=['X1','Y2'], to=['X2','Y2'])</code> — validates each room area without adding a wall</td>
+        </tr>
+        <tr>
+          <td><strong>Audit &amp; DOF check</strong></td>
+          <td>Residual-ink % + room area mismatches</td>
+          <td><code>audit_scene()</code> returns per-axis DOF status (<code>constrained</code> / <code>image_anchored</code> / <code>conflict</code>), residuals, and room areas</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 6. STAGED MIGRATION PLAN -->
+  <section class="card">
+    <h2><span class="num">6</span> Pragmatic 3-Stage Migration Path</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Stage</th>
+          <th>Deliverables</th>
+          <th>Files Touched</th>
+          <th>Immediate User Value</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="badge b-green">Stage 1</span><br><strong>Datum Axes + .d2c.json</strong></td>
+          <td>Add <code>Axis</code>, face-aligned <code>WallSpan</code>, <code>DimChainConstraint</code>, <code>ZoneDivider</code>, hierarchical 3-tier solver + DOF status, and <code>.d2c.json</code> save/load. Auto-cluster extracted walls onto axes right after extraction.</td>
+          <td><code>scene.py</code>, <code>solver.py</code>, <code>convert.py</code>, <code>web/app.py</code></td>
+          <td>Zero slants, flush thickness steps by default, sub-5 ms solve, editable project file, click-to-edit dimensions in browser.</td>
+        </tr>
+        <tr>
+          <td><span class="badge b-blue">Stage 2</span><br><strong>Unified Evidence Layer</strong></td>
+          <td>Tolerance-cleaned PDF stroke graph + raster LSD/wall-face strokes feeding one extractor; pre-wall clutter filter (furniture, headboards, SHX text, porch lines) + dimension-chain witness-line binding.</td>
+          <td><code>evidence.py</code> (new), <code>vector_pdf.py</code>, <code>walls.py</code>, <code>openings.py</code></td>
+          <td>Handles sloppy/quantized PDFs and noisy JPEGs uniformly; slashes false furniture walls &amp; windows before the agent even runs.</td>
+        </tr>
+        <tr>
+          <td><span class="badge b-amber">Stage 3</span><br><strong>Axis Agent API &amp; CAD UI</strong></td>
+          <td>Expose <code>view_drawing(mode='axes')</code>, <code>edit_axes</code>, <code>put_wall/opening/divider/fixture</code>, <code>add_dim_chain</code>, and <code>audit_scene</code> via MCP; add DOF color overlay &amp; click-to-edit dimension chains in the web UI.</td>
+          <td><code>agent.py</code>, <code>mcp_server.py</code>, <code>web/static/index.html</code></td>
+          <td>Cuts agent edits ~5–10x, makes post-editing feel like a real parametric CAD tool, and lets users download both <code>.d2c.json</code> and <code>.dxf</code>.</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 7. CLAUDE OPUS 5.5 REVIEW -->
+  <section class="card review-card" id="claude-review">
+    <h2><span class="num">7</span> Peer Review &amp; Input from Claude Opus 5.5</h2>
+    <div id="claude-review-body">
+      <p style="font-size:13px;color:var(--muted);margin-bottom:14px">
+        <span class="badge b-blue">Model: claude-opus-5-5</span>
+        Reviewed against <code>docs/parametric-redesign-plan.html</code>, <code>scan2cad/cad/scene.py</code>, <code>scan2cad/cad/solver.py</code>, and <code>scan2cad/cad/agent.py</code>.
+      </p>
+
+      <h3>1. Strengths: where the real gains are</h3>
+      <ul>
+        <li><strong>Axes remove the main cause of slanted walls.</strong> Today each wall contributes ~4 free coordinates, held straight only by soft <code>OrthoConstraint</code> and <code>EdgeAnchor</code> springs (<code>solver.py:251</code>). With one scalar per axis, an orthogonal wall cannot slant at all. Walls also stop splitting at T-junctions, making most of <code>split_wall_at</code>, <code>_merge_two_walls</code>, and <code>coalesce_collinear_walls</code> unnecessary.</li>
+        <li><strong>Face alignment is the right fix for thickness steps.</strong> <code>align_wall_faces</code> (<code>scene.py:802</code>) currently disconnects nodes to get a flush facade. Letting both walls reference <code>X2</code> by face replaces a fragile edit with a direct description of the drawing.</li>
+        <li><strong>For orthogonal plans the problem becomes linear.</strong> With scale and wall thicknesses fixed, axis positions, distance constraints, and image anchors are linear and X/Y decouple—enabling exact <strong>rank-based DOF</strong> and lexicographic tier solving instead of tuning <code>soft_l1</code> weights.</li>
+        <li><strong>Binding witness lines to dimension chains matters most in the evidence layer.</strong> Treating sheet scale as a Tier 3 prior that dimension chains can correct (the 96.4% fit-to-page print case) is a major win.</li>
+      </ul>
+
+      <h3>2. Blind spots &amp; failure modes to address</h3>
+      <ul>
+        <li><strong>Silent over-merging of axes:</strong> Real plans have intentional 30–70 mm offsets (installation walls, cladding steps). Derive merge thresholds in mm from measured quantization noise, report every auto-merge shift, and expect 25–40 axes per direction on real houses (not 12–20).</li>
+        <li><strong>Cluster wall faces, not ambiguous centerlines:</strong> Cluster the 2 face lines per wall, then let each wall pick the reference with the strongest support.</li>
+        <li><strong>Wall ends need more than axis intersections:</strong> Stubs, half-walls, wing walls, and island partitions need <code>{axis, offset_mm}</code> or free <code>length_mm</code> (plus an explicit join rule: host face vs. center vs. referenced axis) so single-use axes don't clutter the model.</li>
+        <li><strong>Wall thickness must be solvable:</strong> A printed chain like <code>[4165, 183, 2782]</code> constrains <code>W2</code>'s thickness directly—not just axis distances.</li>
+        <li><strong>Explicit hold/anchor + reference (driven) dimensions:</strong> Editing a chain needs a hold/anchor (left, right, or overall). Printed overall and chain dims are redundant and rounded to 5–10 mm, so add <strong>reference (driven) dimensions</strong> checked within print-rounding tolerance rather than flagging false conflicts.</li>
+        <li><strong>Conflicts belong to constraint sets, not axes:</strong> Report the minimal conflicting set of hard constraints + a suggested constraint to drop (<code>explain_conflict</code>).</li>
+        <li><strong>Angled &amp; curved geometry:</strong> Group angled wings into <strong>axis families</strong> sharing one θ; remove 0.5–2° scan skew globally in the evidence layer; keep node-based walls as a <strong><code>free_wall</code> fallback</strong> for curved/irregular geometry.</li>
+        <li><strong>Never discard evidence upfront:</strong> Wall poché is often hatched and dense drawings have many tiny strokes. Use <strong>soft semantic labels with confidence</strong>, keep all evidence, and continue showing unexplained ink.</li>
+        <li><strong>Benchmark claims empirically:</strong> Measure solve times and agent call reductions against <code>bench/</code> rather than assuming them from the closed-form demo.</li>
+      </ul>
+
+      <h3>3. Concrete critiques on <code>.d2c.json</code> &amp; the Agent MCP API</h3>
+      <div class="grid-2">
+        <div>
+          <p><strong><code>.d2c.json</code> IR revisions:</strong></p>
+          <ul>
+            <li><strong>Drop:</strong> string expressions (<code>"X0+te"</code> → structured refs), world-axis <code>swing: "-x"</code> (use wall-relative <code>side: left|right</code>, <code>hinge: start|end</code>), stored <code>status</code> (move to derived <code>solve</code> cache), and hardcoded Swedish layers/modules in core (move into locale/export profiles).</li>
+            <li><strong>Rename:</strong> <code>min_face/max_face</code> → <code>ref: neg|center|pos</code> relative to axis normal (works for angled axes too).</li>
+            <li><strong>Add:</strong> <code>schema_version</code>, source document hash, page transform (<code>sx, sy, rotation</code>), per-item provenance (<code>source, evidence_ids, confidence</code>), first-class <code>rooms</code> (bind area constraints by room ID, not <code>hint_mm</code>), and imperial unit support (e.g. <code>12'-6"</code>).</li>
+          </ul>
+        </div>
+        <div>
+          <p><strong>Agent MCP API revisions:</strong></p>
+          <ul>
+            <li><strong>Keep <code>put_wall</code> accepting page-px points</strong> and reporting which axes it snapped to (avoids forcing the VLM to read tiny axis labels off an image).</li>
+            <li><strong>Add:</strong> <code>move_axis</code>, <code>split_axis</code>, <code>undo</code>, <code>explain_conflict</code>, and batch/transaction support.</li>
+            <li><strong>Return structured diffs</strong> on every mutation (plus delta in residual ink, DOF, and room areas).</li>
+            <li><strong><code>add_dim_chain</code>:</strong> accept axis IDs <em>or</em> page-px witness points, not only wall/face pairs.</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3>4. Claude Opus 5.5's Recommended Build Order &amp; Guardrails</h3>
+      <ol>
+        <li><strong>Orthogonal linear core + <code>free_wall</code> fallback:</strong> Build <code>Axis</code> + <code>WallSpan</code> + lexicographic linear solver (hard constraints solved exactly, soft constraints solved in the remaining nullspace) with rank-based DOF and solvable wall thicknesses; export via existing <code>Plan</code>/DXF and gate on <code>bench/</code>.</li>
+        <li><strong>Pull dimension-chain witness binding forward</strong> right behind the core (without hard chains, axes add little beyond image snapping).</li>
+        <li><strong>Minimal agent API:</strong> px-based <code>put_wall</code>, <code>move_axis</code>, <code>merge_axes</code> (with diffs), <code>add_dim_chain</code>, and <code>audit</code>.</li>
+        <li><strong>Incremental soft-labeled evidence segmentation</strong> (never delete evidence silently).</li>
+        <li><strong>Defer:</strong> room-area terms inside the solver (keep as checks), angled families beyond fixed θ, curves, IFC, and browser click-to-edit until the core + chains are rock-solid.</li>
+      </ol>
+      <div class="status-box" style="margin-top:8px">
+        <strong>Generality guardrails:</strong> All tolerances in mm derived from scale + measured px noise (never px constants); locale rules (modules, layer names, units) isolated in profiles; test corpus spanning scans, print-to-PDFs, CAD exports, imperial plans, and non-orthogonal plans; round-trip property tests; report every snap/merge distance explicitly.
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+// ================= EXAMPLE 1: Messy Input -> Semantic Evidence -> Datum Axes =================
+(function() {
+  const svg = document.getElementById("svg-ex1");
+  const cap = document.getElementById("ex1-caption");
+  const ns = "http://www.w3.org/2000/svg";
+  const E = (tag, attrs, parent = svg) => {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    parent.appendChild(el);
+    return el;
+  };
+  const T = (x, y, txt, attrs = {}) => {
+    const t = E("text", { x, y, "font-family": "ui-monospace, monospace", "font-size": 12, fill: "#17202a", ...attrs });
+    t.textContent = txt;
+    return t;
+  };
+
+  function drawEx1(mode) {
+    svg.innerHTML = "";
+    // Coordinate helper for a compact house + garage corner with quantized errors
+    if (mode === "raw") {
+      cap.className = "status-box amber";
+      cap.innerHTML = "<b>Messy / Quantized Input:</b> Notice the <b>2 px broken corner gaps</b> (top-left &amp; top-right), slightly <b>skewed/quantized partition segments</b>, a <b>bed headboard flush against the west wall</b> (which tricks raster window detectors), a <b>370→300 mm facade step</b>, and an unbridged <b>3000 mm garage door gap</b>.";
+      // Quantized double-line exterior walls with small corner gaps & slight jitter
+      const messyWalls = [
+        // Top exterior wall (two pieces with tiny quantization jitter & gap at corner)
+        [82, 54, 480, 55], [84, 72, 478, 73],
+        [520, 56, 760, 55], [520, 74, 758, 73], // window gap in middle
+        // Left exterior wall (gap at top-left corner!)
+        [78, 59, 77, 290], [96, 75, 95, 274],
+        // Bottom main house wall
+        [80, 292, 480, 290], [98, 274, 478, 273],
+        // Right house exterior wall (370 mm = 18 px thick)
+        [763, 58, 762, 232], [744, 75, 744, 230],
+        // Right garage exterior wall (300 mm = 14 px thick, quantized +1.5 px off!)
+        [764, 236, 763, 376], [750, 236, 749, 362],
+        // Garage west wall & bottom with wide 3000 mm garage door gap
+        [482, 293, 481, 375], [496, 293, 495, 361],
+        [482, 376, 545, 375], [496, 362, 545, 361],
+        [695, 375, 762, 376], [695, 361, 749, 362],
+        // Interior vertical partition (fragmented across door, quantized +/- 2 px)
+        [330, 74, 331, 162], [337, 74, 338, 162],
+        [328, 215, 329, 273], [335, 215, 336, 273],
+        // Interior horizontal partition between house & garage (EI 30)
+        [483, 231, 744, 233], [483, 240, 744, 242],
+      ];
+      for (const [x1,y1,x2,y2] of messyWalls) {
+        E("line", { x1, y1, x2, y2, stroke: "#1e293b", "stroke-width": 1.6 });
+      }
+      // Door arc & leaf (quantized polyline)
+      E("line", { x1: 330, y1: 164, x2: 280, y2: 164, stroke: "#475569", "stroke-width": 1.2 });
+      E("path", { d: "M 280 164 A 50 50 0 0 0 330 214", fill: "none", stroke: "#475569", "stroke-width": 1.1 });
+      // Window glass lines
+      E("line", { x1: 480, y1: 60, x2: 520, y2: 60, stroke: "#475569", "stroke-width": 1 });
+      E("line", { x1: 480, y1: 68, x2: 520, y2: 68, stroke: "#475569", "stroke-width": 1 });
+      // Garage door dashed opening
+      E("line", { x1: 545, y1: 368, x2: 695, y2: 368, stroke: "#64748b", "stroke-dasharray": "6,4", "stroke-width": 1.2 });
+      // Bed headboard flush against left interior face (classic false-window trap!)
+      E("rect", { x: 99, y: 120, width: 95, height: 110, fill: "none", stroke: "#64748b", "stroke-width": 1.2 });
+      E("line", { x1: 105, y1: 120, x2: 105, y2: 230, stroke: "#64748b", "stroke-width": 1.2 });
+      E("rect", { x: 109, y: 130, width: 22, height: 34, fill: "none", stroke: "#94a3b8", "stroke-width": 1 });
+      E("rect", { x: 109, y: 184, width: 22, height: 34, fill: "none", stroke: "#94a3b8", "stroke-width": 1 });
+      // Callout annotations showing defects
+      E("circle", { cx: 80, cy: 56, r: 10, fill: "none", stroke: "#dc2626", "stroke-width": 1.5, "stroke-dasharray": "3,2" });
+      T(14, 38, "2px corner gap", { fill: "#dc2626", "font-size": 11 });
+      E("circle", { cx: 332, cy: 190, r: 14, fill: "none", stroke: "#dc2626", "stroke-width": 1.5, "stroke-dasharray": "3,2" });
+      T(232, 232, "2px axis jitter", { fill: "#dc2626", "font-size": 11 });
+      E("circle", { cx: 101, cy: 175, r: 12, fill: "none", stroke: "#c97a16", "stroke-width": 1.5, "stroke-dasharray": "3,2" });
+      T(118, 250, "Bed headboard (false window trap)", { fill: "#c97a16", "font-size": 11 });
+      T(565, 396, "30/21 garage door gap (3000 mm)", { fill: "#dc2626", "font-size": 11 });
+      T(770, 236, "370→300 step", { fill: "#c97a16", "font-size": 11 });
+    } else if (mode === "evidence") {
+      cap.className = "status-box";
+      cap.innerHTML = "<b>Semantic Evidence Split (Pre-Wall):</b> Endpoints within 2–3 px are healed in the stroke graph, then strokes are classified into <b>Structure</b> (blue/green), <b>Openings</b> (orange), <b>Fixtures/Furniture</b> (purple — excluded from walls &amp; windows!), and <b>OCR Annotations</b> (<code>30/21</code>, <code>SOV 1</code>, <code>GARAGE</code>) before building geometry.";
+      // Structure exterior (blue)
+      E("path", { d: "M 80 55 H 480 M 520 55 H 762 V 375 H 695 M 545 375 H 482 V 291 H 80 V 55", fill: "none", stroke: "#1d6fa5", "stroke-width": 3 });
+      E("path", { d: "M 97 73 H 480 M 520 73 H 744 V 231 M 748 240 V 361 H 695 M 545 361 H 496 V 274 H 97 V 73", fill: "none", stroke: "#1d6fa5", "stroke-width": 2 });
+      // Structure interior (green)
+      E("line", { x1: 333, y1: 73, x2: 333, y2: 162, stroke: "#2c8a4b", "stroke-width": 6, opacity: 0.75 });
+      E("line", { x1: 331, y1: 215, x2: 331, y2: 274, stroke: "#2c8a4b", "stroke-width": 6, opacity: 0.75 });
+      E("line", { x1: 482, y1: 235, x2: 746, y2: 235, stroke: "#2c8a4b", "stroke-width": 7, opacity: 0.75 });
+      // Openings (orange)
+      E("rect", { x: 480, y: 55, width: 40, height: 18, fill: "#fef3c7", stroke: "#d97706", "stroke-width": 2 });
+      E("path", { d: "M 332 164 H 282 A 50 50 0 0 0 332 214", fill: "#fef3c7", "fill-opacity": 0.45, stroke: "#d97706", "stroke-width": 2 });
+      E("rect", { x: 545, y: 361, width: 150, height: 14, fill: "#fef3c7", stroke: "#d97706", "stroke-width": 2 });
+      T(586, 396, "OCR '30/21' → garage_door", { fill: "#d97706", "font-weight": 700, "font-size": 11 });
+      // Furniture filtered out (purple dashed)
+      E("rect", { x: 99, y: 120, width: 95, height: 110, fill: "#f3e8ff", "fill-opacity": 0.65, stroke: "#7c4dbd", "stroke-dasharray": "5,3", "stroke-width": 1.6 });
+      T(110, 178, "BED (filtered)", { fill: "#6d28d9", "font-weight": 700, "font-size": 11 });
+      T(110, 194, "excluded from walls", { fill: "#6d28d9", "font-size": 10 });
+    } else {
+      cap.className = "status-box";
+      cap.innerHTML = "<b>Snapped Datum Axes + Face-Aligned Walls:</b> All collinear structure snaps onto just <b>4 vertical axes (X0–X3)</b> and <b>4 horizontal axes (Y0–Y3)</b>. Both the 370 mm house wall and 300 mm garage wall bind to <code>X3</code> with <code>align='max_face'</code>—staying <b>100% flush on the exterior facade</b> with zero slants or notches.";
+      // Draw datum axes (red dashed lines)
+      const vAxes = [[80, "X0 (min_face)"], [333, "X1 (center)"], [482, "X2 (min_face)"], [762, "X3 (max_face)"]];
+      const hAxes = [[55, "Y0 (min_face)"], [235, "Y1 (center)"], [291, "Y2 (max_face)"], [375, "Y3 (max_face)"]];
+      for (const [x, lbl] of vAxes) {
+        E("line", { x1: x, y1: 22, x2: x, y2: 396, stroke: "#dc2626", "stroke-width": 1.2, "stroke-dasharray": "6,4", opacity: 0.7 });
+        T(x - 16, 16, lbl.split(" ")[0], { fill: "#dc2626", "font-weight": 700 });
+      }
+      for (const [y, lbl] of hAxes) {
+        E("line", { x1: 24, y1: y, x2: 845, y2: y, stroke: "#dc2626", "stroke-width": 1.2, "stroke-dasharray": "6,4", opacity: 0.7 });
+        T(800, y - 4, lbl.split(" ")[0], { fill: "#dc2626", "font-weight": 700 });
+      }
+      // Clean watertight walls aligned to axes!
+      // Top ext (Y0 min_face, t=18)
+      E("rect", { x: 80, y: 55, width: 682, height: 18, fill: "#1d6fa5", opacity: 0.75 });
+      // Left ext (X0 min_face, t=18)
+      E("rect", { x: 80, y: 55, width: 18, height: 236, fill: "#1d6fa5", opacity: 0.75 });
+      // Bottom house ext (Y2 max_face, t=18)
+      E("rect", { x: 80, y: 273, width: 416, height: 18, fill: "#1d6fa5", opacity: 0.75 });
+      // Right house ext (X3 max_face, t=18 -> 744..762)
+      E("rect", { x: 744, y: 55, width: 18, height: 180, fill: "#1d6fa5", opacity: 0.75 });
+      // Right garage ext (X3 max_face, t=14 -> 748..762 — FLUSH OUTER!)
+      E("rect", { x: 748, y: 235, width: 14, height: 140, fill: "#1d6fa5", opacity: 0.6 });
+      // Garage west ext (X2 min_face, t=14 -> 482..496)
+      E("rect", { x: 482, y: 273, width: 14, height: 102, fill: "#1d6fa5", opacity: 0.6 });
+      // Garage bottom ext (Y3 max_face, t=14 -> 361..375)
+      E("rect", { x: 482, y: 361, width: 280, height: 14, fill: "#1d6fa5", opacity: 0.6 });
+      // Interior walls (center on X1, Y1)
+      E("rect", { x: 329, y: 73, width: 8, height: 200, fill: "#2c8a4b", opacity: 0.85 });
+      E("rect", { x: 496, y: 231, width: 252, height: 8, fill: "#2c8a4b", opacity: 0.85 });
+      // Clean window, framed door, and garage door
+      E("rect", { x: 480, y: 55, width: 40, height: 18, fill: "#fff", stroke: "#984ea3", "stroke-width": 2 });
+      E("line", { x1: 480, y1: 64, x2: 520, y2: 64, stroke: "#984ea3", "stroke-width": 1.6 });
+      // Door cut + karm + leaf + arc
+      E("rect", { x: 328, y: 162, width: 10, height: 52, fill: "#fcfdff" });
+      E("rect", { x: 329, y: 162, width: 8, height: 4, fill: "#d95f02" });
+      E("rect", { x: 329, y: 210, width: 8, height: 4, fill: "#d95f02" });
+      E("line", { x1: 329, y1: 166, x2: 285, y2: 166, stroke: "#d95f02", "stroke-width": 2 });
+      E("path", { d: "M 285 166 A 44 44 0 0 0 329 210", fill: "none", stroke: "#d95f02", "stroke-width": 1.3, "stroke-dasharray": "4,3" });
+      // Garage door
+      E("rect", { x: 545, y: 361, width: 150, height: 14, fill: "#fff", stroke: "#d95f02", "stroke-width": 2 });
+      E("line", { x1: 545, y1: 368, x2: 695, y2: 368, stroke: "#d95f02", "stroke-width": 2 });
+      T(620, 224, "FLUSH outer face on X3!", { fill: "#1d6fa5", "font-weight": 700, "font-size": 11 });
+    }
+  }
+
+  document.getElementById("ex1-tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-mode]");
+    if (!b) return;
+    document.querySelectorAll("#ex1-tabs button").forEach(x => x.classList.toggle("active", x === b));
+    drawEx1(b.dataset.mode);
+  });
+  drawEx1("raw");
+})();
+
+// ================= EXAMPLE 2: Live Parametric Solver & .d2c.json =================
+(function() {
+  const svg = document.getElementById("svg-ex2");
+  const jsonEl = document.getElementById("json-preview");
+  const statusEl = document.getElementById("solver-status");
+  const roomEl = document.getElementById("room-summary");
+  const ns = "http://www.w3.org/2000/svg";
+  const E = (tag, attrs, parent = svg) => {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    parent.appendChild(el);
+    return el;
+  };
+  const T = (x, y, txt, attrs = {}) => {
+    const t = E("text", { x, y, "font-family": "ui-monospace, monospace", "font-size": 11, fill: "#17202a", ...attrs });
+    t.textContent = txt;
+    return t;
+  };
+
+  let pinY2 = false;
+  let conflictMode = false;
+
+  const slW1 = document.getElementById("sl-w1");
+  const slW2 = document.getElementById("sl-w2");
+  const slH1 = document.getElementById("sl-h1");
+  const slH2 = document.getElementById("sl-h2");
+  const slTe = document.getElementById("sl-te");
+  const slTg = document.getElementById("sl-tg");
+
+  function solveAndRender() {
+    const w1 = +slW1.value, w2 = +slW2.value, h1 = +slH1.value, h2 = +slH2.value;
+    const te = +slTe.value, tg = +slTg.value, ti = 183, th = 120;
+    document.getElementById("val-w1").textContent = `${w1} mm`;
+    document.getElementById("val-w2").textContent = `${w2} mm`;
+    document.getElementById("val-h1").textContent = `${h1} mm`;
+    document.getElementById("val-h2").textContent = `${h2} mm`;
+    document.getElementById("val-te").textContent = `${te} mm`;
+    document.getElementById("val-tg").textContent = `${tg} mm`;
+
+    // --- Solve Datum Axes (exact scalar equations!) ---
+    // X0 = outer west face (pinned 0)
+    // X1 = left face of interior vertical wall W_int (t=ti) -> X0 + te + w1
+    // X2 = outer east face -> X1 + ti + w2 + te
+    // Y0 = outer north face (pinned 0)
+    // Y1 = centerline of horizontal partition -> Y0 + te + h1 + th/2
+    // Y2 = outer south face of lower/garage wing -> Y1 + th/2 + h2 + tg
+    const X0 = 0;
+    const X1 = te + w1;
+    const X2 = X1 + ti + w2 + te;
+    const Y0 = 0;
+    const Y1 = te + h1 + th / 2;
+    const Y2 = Y1 + th / 2 + h2 + tg;
+    const totalW = X2 - X0;
+    const totalH = Y2 - Y0;
+
+    // Check optional over-constrained overall conflict (e.g. printed 7115 mm vs sum!)
+    const conflictTarget = 7115;
+    const conflictErr = totalW - conflictTarget;
+
+    // Fit model into SVG viewport (640 x 460) with padding for dimensions
+    const padL = 78, padT = 66, padR = 54, padB = 42;
+    const k = Math.min((640 - padL - padR) / Math.max(totalW, 8500), (460 - padT - padB) / Math.max(totalH, 7600));
+    const sx = (mm) => padL + mm * k;
+    const sy = (mm) => padT + mm * k;
+
+    svg.innerHTML = "";
+
+    // 1. Datum axes (color-coded by DOF status!)
+    const axes = [
+      { id: "X0", dir: "v", mm: X0, state: "constrained" },
+      { id: "X1", dir: "v", mm: X1, state: "constrained" },
+      { id: "X2", dir: "v", mm: X2, state: conflictMode && Math.abs(conflictErr) > 1 ? "conflict" : "constrained" },
+      { id: "Y0", dir: "h", mm: Y0, state: "constrained" },
+      { id: "Y1", dir: "h", mm: Y1, state: "constrained" },
+      { id: "Y2", dir: "h", mm: Y2, state: pinY2 ? "constrained" : "image" },
+    ];
+    const axCol = { constrained: "#16a34a", image: "#d97706", conflict: "#dc2626" };
+    for (const ax of axes) {
+      const col = axCol[ax.state];
+      if (ax.dir === "v") {
+        const x = sx(ax.mm);
+        E("line", { x1: x, y1: 24, x2: x, y2: sy(Y2) + 22, stroke: col, "stroke-width": 1, "stroke-dasharray": "5,4", opacity: 0.65 });
+        T(x - 7, 18, ax.id, { fill: col, "font-weight": 700, "font-size": 10 });
+      } else {
+        const y = sy(ax.mm);
+        E("line", { x1: 22, y1: y, x2: sx(X2) + 28, y2: y, stroke: col, "stroke-width": 1, "stroke-dasharray": "5,4", opacity: 0.65 });
+        T(sx(X2) + 32, y + 3, ax.id, { fill: col, "font-weight": 700, "font-size": 10 });
+      }
+    }
+
+    // 2. Room fills (computed directly from inner wall faces!)
+    const rSov   = { x: te, y: te, w: w1, h: h1 };
+    const rKok   = { x: X1 + ti, y: te, w: w2, h: h1 };
+    const rLeftB = { x: te, y: Y1 + th / 2, w: w1, h: h2 + (tg - te) }; // main house lower left (t=te at south)
+    const rGar   = { x: X1 + ti, y: Y1 + th / 2, w: (X2 - tg) - (X1 + ti), h: h2 }; // garage (t=tg flush on X2!)
+
+    // Virtual zone divider inside lower-left open-plan space (splits KÖK/ALLRUM + ENTRÉ cleanly!)
+    const divX = te + w1 * 0.58;
+    E("rect", { x: sx(rSov.x), y: sy(rSov.y), width: rSov.w * k, height: rSov.h * k, fill: "#eff6ff" });
+    E("rect", { x: sx(rKok.x), y: sy(rKok.y), width: rKok.w * k, height: rKok.h * k, fill: "#f0fdf4" });
+    E("rect", { x: sx(rLeftB.x), y: sy(rLeftB.y), width: rLeftB.w * k, height: (Y2 - te - rLeftB.y) * k, fill: "#fffbeb" });
+    E("rect", { x: sx(rGar.x), y: sy(rGar.y), width: rGar.w * k, height: rGar.h * k, fill: "#f8fafc" });
+
+    // 3. Wall-anchored 600 mm kitchen counter (stays flush on X2-te inner face, spans Y0+te .. Y1-th/2!)
+    const cntD = 600;
+    const cntX = X2 - te - cntD;
+    const cntY = te;
+    const cntH = h1;
+    E("rect", { x: sx(cntX), y: sy(cntY), width: cntD * k, height: cntH * k, fill: "#ede9fe", stroke: "#6a51a3", "stroke-width": 1.3 });
+    T(sx(cntX + cntD / 2) - 18, sy(cntY + cntH / 2) + 3, "BÄNK 600", { fill: "#5b21b6", "font-size": 9, "font-weight": 700 });
+
+    // Virtual open-plan divider line
+    E("line", { x1: sx(divX), y1: sy(Y1 + th / 2), x2: sx(divX), y2: sy(Y2 - te), stroke: "#0f766e", "stroke-width": 1.5, "stroke-dasharray": "5,3" });
+
+    // 4. Exterior walls (blue) — notice X2 right facade stays 100% FLUSH despite te -> tg thickness step!
+    // North wall (Y0 min_face, thickness te)
+    E("rect", { x: sx(X0), y: sy(Y0), width: totalW * k, height: te * k, fill: "#1d6fa5", opacity: 0.8 });
+    // West wall (X0 min_face, thickness te)
+    E("rect", { x: sx(X0), y: sy(Y0), width: te * k, height: totalH * k, fill: "#1d6fa5", opacity: 0.8 });
+    // South house wall (Y2 max_face, thickness te, X0..X1+ti)
+    E("rect", { x: sx(X0), y: sy(Y2 - te), width: (X1 + ti) * k, height: te * k, fill: "#1d6fa5", opacity: 0.8 });
+    // South garage wall (Y2 max_face, thickness tg, X1+ti..X2 — flush outer on Y2!)
+    E("rect", { x: sx(X1 + ti), y: sy(Y2 - tg), width: (X2 - X1 - ti) * k, height: tg * k, fill: "#1d6fa5", opacity: 0.65 });
+    // East upper house wall (X2 max_face, thickness te, Y0..Y1)
+    E("rect", { x: sx(X2 - te), y: sy(Y0), width: te * k, height: (Y1 - Y0) * k, fill: "#1d6fa5", opacity: 0.8 });
+    // East garage wall (X2 max_face, thickness tg, Y1..Y2 — FLUSH OUTER on X2!)
+    E("rect", { x: sx(X2 - tg), y: sy(Y1), width: tg * k, height: (Y2 - Y1) * k, fill: "#1d6fa5", opacity: 0.65 });
+
+    // 5. Interior walls (green, clipped cleanly to interior faces)
+    E("rect", { x: sx(X1), y: sy(te), width: ti * k, height: (Y2 - te - te) * k, fill: "#2c8a4b", opacity: 0.85 });
+    E("rect", { x: sx(te), y: sy(Y1 - th / 2), width: (X2 - tg - te) * k, height: th * k, fill: "#2c8a4b", opacity: 0.85 });
+
+    // 6. Centered window on north wall of SOV (12/15 = 1200 mm, always stays centered between X0+te and X1!)
+    const winW = 1200;
+    const winX = te + (w1 - winW) / 2;
+    E("rect", { x: sx(winX), y: sy(Y0), width: winW * k, height: te * k, fill: "#fff", stroke: "#984ea3", "stroke-width": 1.8 });
+    E("line", { x1: sx(winX), y1: sy(Y0 + te / 2), x2: sx(winX + winW), y2: sy(Y0 + te / 2), stroke: "#984ea3", "stroke-width": 1.4 });
+
+    // 7. Axis-anchored interior door (ID-9M = 910 mm, 45 mm karm frames, 820 mm leaf, anchored 650 mm from Y1!)
+    const dW = 910, fk = 45, leaf = dW - 2 * fk;
+    const dY0 = Y1 - th / 2 - 650 - dW;
+    E("rect", { x: sx(X1) - 1, y: sy(dY0), width: ti * k + 2, height: dW * k, fill: "#fcfdff" });
+    E("rect", { x: sx(X1), y: sy(dY0), width: ti * k, height: fk * k, fill: "#d95f02" });
+    E("rect", { x: sx(X1), y: sy(dY0 + dW - fk), width: ti * k, height: fk * k, fill: "#d95f02" });
+    const hx = sx(X1), hy = sy(dY0 + fk);
+    E("line", { x1: hx, y1: hy, x2: hx - leaf * k, y2: hy, stroke: "#d95f02", "stroke-width": 1.8 });
+    E("path", { d: `M ${hx - leaf * k} ${hy} A ${leaf * k} ${leaf * k} 0 0 0 ${hx} ${hy + leaf * k}`, fill: "none", stroke: "#d95f02", "stroke-width": 1.2, "stroke-dasharray": "4,3" });
+
+    // 8. Centered garage door (30/21 = min(2800, rGar.w - 400)) on south garage wall
+    const gdW = Math.min(2500, Math.max(1200, rGar.w - 400));
+    const gdX = X1 + ti + (rGar.w - gdW) / 2;
+    E("rect", { x: sx(gdX), y: sy(Y2 - tg), width: gdW * k, height: tg * k, fill: "#fff", stroke: "#d95f02", "stroke-width": 1.8 });
+    E("line", { x1: sx(gdX), y1: sy(Y2 - tg / 2), x2: sx(gdX + gdW), y2: sy(Y2 - tg / 2), stroke: "#d95f02", "stroke-width": 1.6 });
+
+    // 9. Dimension chains (top X chain + overall, left Y chain)
+    const drawDimH = (xA, xB, yPx, label, col = "#334155") => {
+      E("line", { x1: sx(xA), y1: yPx, x2: sx(xB), y2: yPx, stroke: col, "stroke-width": 1.2 });
+      E("line", { x1: sx(xA), y1: yPx - 5, x2: sx(xA), y2: yPx + 5, stroke: col, "stroke-width": 1.2 });
+      E("line", { x1: sx(xB), y1: yPx - 5, x2: sx(xB), y2: yPx + 5, stroke: col, "stroke-width": 1.2 });
+      T((sx(xA) + sx(xB)) / 2, yPx - 4, label, { fill: col, "text-anchor": "middle", "font-weight": 700, "font-size": 10.5 });
+    };
+    const drawDimV = (yA, yB, xPx, label, col = "#334155") => {
+      E("line", { x1: xPx, y1: sy(yA), x2: xPx, y2: sy(yB), stroke: col, "stroke-width": 1.2 });
+      E("line", { x1: xPx - 5, y1: sy(yA), x2: xPx + 5, y2: sy(yA), stroke: col, "stroke-width": 1.2 });
+      E("line", { x1: xPx - 5, y1: sy(yB), x2: xPx + 5, y2: sy(yB), stroke: col, "stroke-width": 1.2 });
+      T(xPx - 6, (sy(yA) + sy(yB)) / 2 + 3, label, { fill: col, "text-anchor": "end", "font-weight": 700, "font-size": 10.5 });
+    };
+
+    drawDimH(te, X1, 52, `${w1}`, "#16a34a");
+    drawDimH(X1 + ti, X2 - te, 52, `${w2}`, "#16a34a");
+    drawDimH(X0, X2, 34, conflictMode ? `${totalW} vs ${conflictTarget}!` : `${totalW} (overall)`, conflictMode && Math.abs(conflictErr) > 1 ? "#dc2626" : "#0f172a");
+    drawDimV(te, Y1 - th / 2, 54, `${h1}`, "#16a34a");
+    drawDimV(Y1 + th / 2, Y2 - tg, 54, `${h2}`, pinY2 ? "#16a34a" : "#d97706");
+
+    // 10. Live Room Labels & Areas
+    const aSov = (w1 * h1) / 1e6;
+    const aKok = (w2 * h1) / 1e6;
+    const lowerH = Y2 - te - (Y1 + th / 2);
+    const aAllrum = ((divX - te) * lowerH) / 1e6;
+    const aEntre = ((X1 - divX) * lowerH) / 1e6;
+    const aGar = (rGar.w * rGar.h) / 1e6;
+
+    T(sx(te + w1 / 2), sy(te + h1 / 2), `SOV (${aSov.toFixed(1)} m²)`, { "text-anchor": "middle", fill: "#1e3a8a", "font-weight": 700 });
+    T(sx(X1 + ti + (w2 - cntD) / 2), sy(te + h1 / 2), `KÖK (${aKok.toFixed(1)} m²)`, { "text-anchor": "middle", fill: "#14532d", "font-weight": 700 });
+    T(sx(te + (divX - te) / 2), sy(Y1 + th / 2 + lowerH / 2), `ALLRUM ${aAllrum.toFixed(1)}`, { "text-anchor": "middle", fill: "#92400e", "font-weight": 700, "font-size": 10 });
+    T(sx(divX + (X1 - divX) / 2), sy(Y1 + th / 2 + lowerH / 2), `ENTRÉ ${aEntre.toFixed(1)}`, { "text-anchor": "middle", fill: "#92400e", "font-weight": 700, "font-size": 10 });
+    T(sx(X1 + ti + rGar.w / 2), sy(Y1 + th / 2 + rGar.h / 2), `GARAGE (${aGar.toFixed(1)} m²)`, { "text-anchor": "middle", fill: "#334155", "font-weight": 700 });
+
+    // Status banner
+    if (conflictMode && Math.abs(conflictErr) > 1) {
+      statusEl.className = "status-box red";
+      statusEl.innerHTML = `<span class="badge b-red">OVER-CONSTRAINED</span> Chain sum = <b>${totalW} mm</b> conflicts with overall dim <b>${conflictTarget} mm</b> (Δ = <b>${conflictErr > 0 ? "+" : ""}${conflictErr} mm</b>). Pick which constraint wins!`;
+    } else if (!pinY2) {
+      statusEl.className = "status-box amber";
+      statusEl.innerHTML = `<span class="badge b-amber">5/6 AXES CONSTRAINED</span> <code>Y2</code> is currently <b>image-anchored</b> (soft pixel evidence). Click <b>Pin Y2 as Hard Dim</b> to lock all 6 axes.`;
+    } else {
+      statusEl.className = "status-box";
+      statusEl.innerHTML = `<span class="badge b-green">FULLY CONSTRAINED (0 DOF)</span> All 6 datum axes solved to <b>0.0 mm</b> residual. Outer facade <code>X2</code> stays flush across ${te}→${tg} mm step.`;
+    }
+
+    roomEl.innerHTML = `<b>Derived Areas:</b> SOV ${aSov.toFixed(1)} m² · KÖK ${aKok.toFixed(1)} m² · Open-plan ALLRUM+ENTRÉ ${(aAllrum + aEntre).toFixed(1)} m² (${aAllrum.toFixed(1)}+${aEntre.toFixed(1)}) · GARAGE ${aGar.toFixed(1)} m²`;
+
+    // Live .d2c.json snippet
+    const ir = {
+      units: "mm",
+      axes: {
+        X0: { dir: "v", pos_mm: X0, status: "pinned" },
+        X1: { dir: "v", pos_mm: X1, status: "constrained" },
+        X2: { dir: "v", pos_mm: X2, status: conflictMode && Math.abs(conflictErr) > 1 ? "conflict" : "constrained" },
+        Y0: { dir: "h", pos_mm: Y0, status: "pinned" },
+        Y1: { dir: "h", pos_mm: Y1, status: "constrained" },
+        Y2: { dir: "h", pos_mm: Y2, status: pinY2 ? "constrained" : "image_anchored" }
+      },
+      walls: [
+        { id: "W_north",       axis: "Y0", from: "X0", to: "X2", thickness: te, ref: "neg", layer: "A-VAGG-YTTER" },
+        { id: "W_east_house",  axis: "X2", from: "Y0", to: "Y1", thickness: te, ref: "pos", layer: "A-VAGG-YTTER" },
+        { id: "W_east_garage", axis: "X2", from: "Y1", to: "Y2", thickness: tg, ref: "pos", layer: "A-VAGG-YTTER" },
+        { id: "W_spine",       axis: "X1", from: "Y0", to: "Y2", thickness: ti, ref: "neg", layer: "A-VAGG-INRE" }
+      ],
+      openings: [
+        { id: "O_win",  wall: "W_north", kind: "window", module: "12/15", anchor: { mode: "centered", from: { wall: "W_west", face: "pos" }, to: { wall: "W_spine", face: "neg" } } },
+        { id: "O_door", wall: "W_spine", kind: "door",   module: "ID-9M", frame_mm: 45, anchor: { from_axis: "Y1", offset_mm: -650 }, hinge: "start", side: "right" }
+      ],
+      fixtures: [
+        { id: "F_bank", wall: "W_east_house", face: "min_face", from: "Y0", to: "Y1", depth_mm: 600, label: "BÄNK 600" }
+      ],
+      constraints: [
+        { id: "C_xchain", kind: "dim_chain", axis: "x", priority: "hard", values_mm: [w1, ti, w2] },
+        ...(conflictMode ? [{ id: "C_overall", kind: "distance", axis: "x", priority: "hard", target_mm: conflictTarget, residual_mm: conflictErr }] : [])
+      ]
+    };
+    jsonEl.textContent = JSON.stringify(ir, null, 2);
+  }
+
+  [slW1, slW2, slH1, slH2, slTe, slTg].forEach(el => el.addEventListener("input", solveAndRender));
+  document.getElementById("btn-pin-y2").addEventListener("click", (e) => {
+    pinY2 = !pinY2;
+    e.target.classList.toggle("active", pinY2);
+    e.target.textContent = pinY2 ? "Unpin Y2 (Image-Anchored)" : "Pin Y2 as Hard Dim";
+    solveAndRender();
+  });
+  document.getElementById("btn-conflict").addEventListener("click", (e) => {
+    conflictMode = !conflictMode;
+    e.target.classList.toggle("active", conflictMode);
+    solveAndRender();
+  });
+  document.getElementById("btn-reset").addEventListener("click", () => {
+    slW1.value = 4165; slW2.value = 2782; slH1.value = 3805; slH2.value = 3400;
+    slTe.value = 370; slTg.value = 300; pinY2 = false; conflictMode = false;
+    document.getElementById("btn-pin-y2").classList.remove("active");
+    document.getElementById("btn-pin-y2").textContent = "Pin Y2 as Hard Dim";
+    document.getElementById("btn-conflict").classList.remove("active");
+    solveAndRender();
+  });
+  solveAndRender();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,641 @@
+"""Local web app: upload a drawing, inspect the reconstruction layer by layer, download DXF.
+
+    python -m scan2cad.cad.web            # http://127.0.0.1:8765
+"""
+
+from __future__ import annotations
+
+import io
+import math
+import os
+import tempfile
+import threading
+import uuid
+from copy import deepcopy
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import cv2
+import uvicorn
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from pydantic import BaseModel
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
+
+from scan2cad.cad import agent_agy, agent_cc, ai
+from scan2cad.cad.agent import DATUM_EDIT_OPS, Session, apply_edit, recompute_rooms, run_agent
+from scan2cad.cad.convert import (Options, Prepared, Result, analyze_prepared, build_datum_model, prepare,
+                              sync_from_datum, sync_from_scene)
+from scan2cad.cad.datum import Provenance, parse_length_mm
+from scan2cad.cad.datum_solver import solve_datum
+from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter_polygons, plan_to_dxf,
+                          sliding_door_symbol, window_symbol)
+from scan2cad.cad.feedback import FeedbackLog, latest_feedback
+from scan2cad.cad.layers import DEFAULT_LAYERS, Category
+from scan2cad.cad.residual import compute_residual
+from scan2cad.cad.scene import Scene
+
+STATIC = Path(__file__).parent / "static"
+MAX_JOBS = 20
+
+app = FastAPI(title="scan2cad")
+
+
+@dataclass
+class Job:
+    filename: str
+    prep: Prepared
+    opts: Options
+    result: Result
+    agent: dict | None = None  # {"running", "events", "summary", "quality", "cost_usd"}
+    history: list = field(default_factory=list)  # undo stack of (scene, scale) snapshots
+
+
+JOBS: dict[str, Job] = {}
+LOCK = threading.Lock()
+
+
+def _store(job: Job) -> str:
+    jid = uuid.uuid4().hex[:12]
+    with LOCK:
+        JOBS[jid] = job
+        while len(JOBS) > MAX_JOBS:
+            JOBS.pop(next(iter(JOBS)))
+    return jid
+
+
+def _job(jid: str) -> Job:
+    job = JOBS.get(jid)
+    if job is None:
+        raise HTTPException(404, "Unknown or expired job; upload the drawing again.")
+    return job
+
+
+def _r(v: float) -> float:
+    return round(float(v), 1)
+
+
+def overlay(res: Result) -> dict:
+    """The reconstructed plan in page pixels, per layer, for drawing over the scan."""
+    plan = res.plan
+    px = lambda p: [_r(c) for c in res.to_px(*p)]
+    layers: dict[str, list] = {c.value: [] for c in Category}
+
+    cuts = unary_union([o.cut(plan.wall(o.wall)) for o in plan.openings]) if plan.openings else None
+    ext = unary_union([w.polygon() for w in plan.walls if w.exterior])
+    inner = unary_union([w.polygon() for w in plan.walls if not w.exterior]).difference(ext)
+    for solid, cat in ((ext, Category.WALL_EXT), (inner, Category.WALL_INT)):
+        if cuts is not None:
+            solid = solid.difference(cuts)
+        for poly in iter_polygons(solid):
+            rings = [[px(c) for c in poly.exterior.coords]] + [[px(c) for c in h.coords] for h in poly.interiors]
+            layers[cat.value].append({"type": "poly", "rings": rings})
+
+    for o in plan.openings:
+        wall = plan.wall(o.wall)
+        if o.kind == "door":
+            hinge, leaf, closed = door_symbol(wall, o)
+            r = math.dist(hinge, leaf) / res.scale.mean
+            frames = [[px(pt) for pt in rect] for rect in door_frames(wall, o)]
+            layers[Category.DOOR.value].append({"type": "door", "hinge": px(hinge), "leaf": px(leaf),
+                                                "closed": px(closed), "r": _r(r), "width": o.width, "frames": frames})
+        elif o.kind == "window":
+            layers[Category.WINDOW.value].append({"type": "lines", "segs": [[px(p), px(q)] for p, q in window_symbol(wall, o)],
+                                                  "width": o.width})
+        elif o.kind == "sliding_door":
+            layers[Category.DOOR.value].append({"type": "lines", "segs": [[px(p), px(q)] for p, q in sliding_door_symbol(wall, o)],
+                                                "width": o.width})
+        elif o.kind == "garage_door":
+            layers[Category.DOOR.value].append({"type": "lines", "segs": [[px(p), px(q)] for p, q in garage_door_symbol(wall, o)],
+                                                "width": o.width})
+
+    for room in plan.rooms:
+        poly = Polygon(room.polygon)
+        c = poly.representative_point()
+        layers[Category.ROOM.value].append({"type": "room", "ring": [px(p) for p in room.polygon], "name": room.name,
+                                            "area": round(poly.area / 1e6, 1), "at": px((c.x, c.y))})
+    for t in plan.texts:
+        layers[Category.TEXT.value].append({"type": "text", "text": t.text, "at": px(t.pos),
+                                            "size": _r(t.height / res.scale.mean), "angle": t.angle})
+    layers[Category.OTHER.value] = [{"type": "lines", "segs": [[px(p) for p in pl] for pl in plan.lines]}] if plan.lines else []
+    for chain in plan.dims:
+        p, q = chain.points[0], chain.points[-1]
+        off = chain.offset
+        layers[Category.DIMENSION.value].append({
+            "type": "dim", "p": px((p[0] + off[0], p[1] + off[1])), "q": px((q[0] + off[0], q[1] + off[1])),
+            "e1": [px(p), px((p[0] + off[0], p[1] + off[1]))], "e2": [px(q), px((q[0] + off[0], q[1] + off[1]))],
+            "label": f"{round(math.dist(p, q)):,}".replace(",", " ")})
+    return layers
+
+
+def _datum_summary(res: Result) -> dict | None:
+    dm = res.datum
+    if dm is None:
+        return None
+    sc = dm.solve_cache or solve_datum(dm)
+    return {
+        "schema_version": dm.schema_version,
+        "profile": dm.profile,
+        "axes_count": len(dm.axes),
+        "walls_count": len(dm.walls),
+        "free_walls_count": len(dm.free_walls),
+        "solve_ms": round(sc.solve_ms, 2),
+        "rank_hard": sc.rank_hard,
+        "total_vars": sc.total_vars,
+        "remaining_dof": sc.remaining_dof,
+        "max_hard_residual_mm": round(max((abs(v) for v in sc.constraint_residuals_mm.values()), default=0.0), 2),
+        "conflicts": [
+            {"constraint_ids": list(c.constraint_ids), "max_residual_mm": round(c.max_residual_mm, 2), "message": c.message}
+            for c in sc.conflicts
+        ],
+        "thickness_violations": list(sc.thickness_violations),
+        "thickness_classes": [
+            {
+                "id": tc.id,
+                "role": tc.role,
+                "value_mm": round(tc.thickness_mm, 1),
+                "status": sc.class_status.get(tc.id, "image_anchored"),
+            }
+            for tc in dm.thickness_classes.values()
+        ],
+        "merge_report": [
+            {"axis": aid, "shifts_mm": [round(s, 1) for s in ax.merge_shifts_mm]}
+            for aid, ax in dm.axes.items()
+            if ax.merge_shifts_mm
+        ],
+        "axes": [
+            {
+                "id": aid,
+                "orientation": ax.orientation,
+                "pos_mm": round(ax.pos_mm, 1),
+                "px": _r(
+                    dm.transform.to_px(ax.pos_mm, 0.0)[0]
+                    if ax.orientation == "v"
+                    else dm.transform.to_px(0.0, ax.pos_mm)[1]
+                ),
+                "status": sc.axis_status.get(aid, "image_anchored"),
+                "walls": [w.id for w in dm.walls.values() if w.axis_id == aid],
+            }
+            for aid, ax in sorted(dm.axes.items(), key=lambda kv: (kv[1].orientation, kv[1].pos_mm))
+        ],
+        "constraints": [
+            {
+                "id": cid,
+                "kind": dc.kind,
+                "orientation": dc.orientation,
+                "priority": dc.priority,
+                "values_mm": [round(v, 1) for v in dc.values_mm],
+                "stops_label": " → ".join(
+                    f"{s.target_id}.{s.face}" if s.kind == "wall_face" else s.target_id for s in dc.stops
+                ),
+                "residual_mm": round(sc.constraint_residuals_mm.get(cid, sc.reference_residuals_mm.get(cid, 0.0)), 2),
+                "source": dc.provenance.source,
+                "confidence": round(dc.provenance.confidence, 2),
+            }
+            for cid, dc in dm.constraints.items()
+        ],
+    }
+
+
+def summary(jid: str, job: Job) -> dict:
+    res = job.result
+    plan = res.plan
+    H, W = res.page.gray.shape
+    counts = {
+        Category.WALL_EXT.value: sum(w.exterior for w in plan.walls),
+        Category.WALL_INT.value: sum(not w.exterior for w in plan.walls),
+        Category.DOOR.value: sum(o.kind in ("door", "sliding_door", "garage_door") for o in plan.openings),
+        Category.WINDOW.value: sum(o.kind == "window" for o in plan.openings),
+        Category.ROOM.value: len(plan.rooms),
+        Category.TEXT.value: len(plan.texts),
+        Category.DIMENSION.value: len(plan.dims),
+        Category.OTHER.value: len(plan.lines),
+    }
+    residual_info = None
+    if res.scene is not None and plan.walls:
+        residual_info = compute_residual(res.scene, res, include_masks=False).to_dict()
+    return {
+        "id": jid,
+        "filename": job.filename,
+        "width": W,
+        "height": H,
+        "pages": res.page.pages,
+        "page": job.opts.page,
+        "layers": [{"key": c.value, "name": DEFAULT_LAYERS[c], "count": counts.get(c.value, 0)}
+                   for c in (Category.WALL_EXT, Category.WALL_INT, Category.DOOR, Category.WINDOW, Category.ROOM,
+                             Category.DIMENSION, Category.TEXT, Category.OTHER)],
+        "scale": {"sx": res.scale.sx, "sy": res.scale.sy, "source": res.scale.source,
+                  "confidence": res.scale.confidence, "notes": res.scale.notes},
+        "style": res.walls.style,
+        "skew": round(res.page.skew_deg, 2),
+        "rotation_deg": res.page.rotation_deg,
+        "dewarped": res.page.dewarped,
+        "can_undo": len(job.history) > 0,
+        "walls_meta": [
+            {"id": w.id, "a": [_r(c) for c in res.to_px(*w.a)], "b": [_r(c) for c in res.to_px(*w.b)],
+             "thickness": w.thickness, "exterior": w.exterior}
+            for w in plan.walls
+        ],
+        "ai": {"enabled": job.opts.use_ai, "ok": res.ai is not None, "error": res.ai_error,
+               "drawing_type": (res.ai or {}).get("drawing_type"), "notes": (res.ai or {}).get("notes")},
+        "rooms": [{"name": r.name, "area": round(Polygon(r.polygon).area / 1e6, 1)} for r in plan.rooms],
+        "solver": res.solve_report.to_dict() if res.solve_report is not None else None,
+        "datum": _datum_summary(res),
+        "residual": residual_info,
+        "warnings": res.warnings,
+        "timings": {k: round(v, 1) for k, v in res.timings.items()},
+        "overlay": overlay(res),
+    }
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/plan")
+def redesign_plan():
+    p = Path(__file__).resolve().parents[3] / "docs" / "parametric-redesign-plan.html"
+    if not p.exists():
+        raise HTTPException(404, "Redesign plan HTML not found.")
+    return FileResponse(p)
+
+
+@app.get("/api/status")
+def status():
+    agy_st = agent_agy.status()
+    cc_st = agent_cc.status()
+    default_backend = "agy-neon" if agy_st["available"] else ("claude-code" if cc_st["available"] else "api")
+    return {"ai_available": ai.available(), "claude_code": cc_st, "agy": agy_st, "default_backend": default_backend}
+
+
+@app.get("/api/feedback")
+def feedback_reports(limit: int = 10):
+    """Recent agent developer-feedback reports (tool/API shortcomings, suggestions, pipeline issues)."""
+    return {"runs": latest_feedback(limit=max(1, min(50, limit)))}
+
+
+@app.post("/api/convert")
+async def convert(file: UploadFile = File(...), use_ai: bool = Form(True), page: int = Form(0)):
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "Empty file.")
+    opts = Options(use_ai=use_ai, page=page)
+    try:
+        prep = await run_in_threadpool(prepare, data, file.filename or "upload", opts)
+        res = await run_in_threadpool(analyze_prepared, prep, opts)
+    except Exception as e:
+        raise HTTPException(422, f"Could not read this file as a drawing: {e}")
+    job = Job(file.filename or "drawing", prep, opts, res)
+    return summary(_store(job), job)
+
+
+class Calibration(BaseModel):
+    p1: tuple[float, float]
+    p2: tuple[float, float]
+    mm: float
+
+
+@app.post("/api/jobs/{jid}/calibrate")
+async def calibrate(jid: str, cal: Calibration):
+    job = _job(jid)
+    d = math.dist(cal.p1, cal.p2)
+    if d < 5 or cal.mm <= 0:
+        raise HTTPException(400, "Pick two points further apart and enter a positive distance.")
+    opts = Options(use_ai=job.opts.use_ai, page=job.opts.page, user_scale={"mm_per_px": cal.mm / d},
+                   params=job.opts.params)
+    job.result = await run_in_threadpool(analyze_prepared, job.prep, opts)
+    job.opts = opts
+    return summary(jid, job)
+
+
+@app.post("/api/jobs/{jid}/reset-scale")
+async def reset_scale(jid: str):
+    job = _job(jid)
+    opts = Options(use_ai=job.opts.use_ai, page=job.opts.page, params=job.opts.params)
+    job.result = await run_in_threadpool(analyze_prepared, job.prep, opts)
+    job.opts = opts
+    return summary(jid, job)
+
+
+@app.get("/api/jobs/{jid}")
+def get_job(jid: str):
+    return summary(jid, _job(jid))
+
+
+def _agent_thread(jid: str, job: Job, backend: str) -> None:
+    state = job.agent
+    session = Session(job.prep, params=deepcopy(job.opts.params), user_scale=job.opts.user_scale)
+    if backend == "api":  # the Claude Code backend's MCP server keeps its own feedback log
+        session.feedback = FeedbackLog(job.filename, "api")
+
+    def on_event(e: dict) -> None:
+        if e["type"] == "tool":  # keep the log readable: tool name plus its key arguments
+            if e["name"] == "report_issue" and isinstance(e.get("input"), dict):
+                state.setdefault("issues", []).append(dict(e["input"]))
+            e = {"type": "tool", "name": e["name"], "input": {k: v for k, v in e["input"].items() if k != "actions"},
+                 "actions": len(e["input"].get("actions", []))}
+        state["events"].append(e)
+        if session.result is not None and e["type"] in ("result", "turn"):
+            job.result = session.result  # the page shows each new reconstruction as it arrives
+            state["version"] += 1
+        if e["type"] == "done":
+            state.update(
+                summary=e["summary"],
+                quality=e["quality"],
+                cost_usd=e["cost_usd"],
+                tool_feedback=e.get("tool_feedback"),
+            )
+            if e.get("issues"):
+                state["issues"] = list(e["issues"])
+
+    try:
+        if backend == "claude-code":
+            agent_cc.run_agent_claude_code(job.prep, on_event, session=session, drawing=job.filename)
+        elif backend == "agy-neon":
+            agent_agy.run_agent_agy(job.prep, on_event, session=session, model="gemini-4-neon-high", drawing=job.filename)
+        elif backend == "agy-neon-xhigh":
+            agent_agy.run_agent_agy(job.prep, on_event, session=session, model="gemini-4-neon-xhigh", drawing=job.filename)
+        else:
+            run_agent(job.prep, on_event, session=session)
+        job.result = session.result
+        job.opts = Options(use_ai=job.opts.use_ai, page=job.opts.page, user_scale=session.user_scale,
+                           params=session.params)
+    except Exception as e:
+        state["events"].append({"type": "error", "text": f"{type(e).__name__}: {e}"})
+    finally:
+        fb = session.feedback.dir if session.feedback else getattr(session, "feedback_dir", None)
+        state["feedback_dir"] = str(fb) if fb else None
+        state["running"] = False
+        state["version"] += 1
+
+
+@app.post("/api/jobs/{jid}/agent")
+def start_agent(jid: str, backend: str = "agy-neon"):
+    """backend: "agy-neon" (default) | "agy-neon-xhigh" | "claude-code" | "api"."""
+    job = _job(jid)
+    if backend == "claude-code":
+        st = agent_cc.status()
+        if not st["available"]:
+            raise HTTPException(400, f"Claude Code cannot be used: {st['reason']}.")
+    elif backend in ("agy-neon", "agy-neon-xhigh"):
+        st = agent_agy.status()
+        if not st["available"]:
+            raise HTTPException(400, f"Antigravity CLI cannot be used: {st['reason']}.")
+    elif not ai.available():
+        raise HTTPException(400, "No ANTHROPIC_API_KEY configured.")
+    if job.agent and job.agent["running"]:
+        raise HTTPException(409, "The agent is already working on this drawing.")
+    job.agent = {"running": True, "events": [], "version": 0, "summary": None, "quality": None,
+                 "cost_usd": None, "tool_feedback": None, "issues": [], "backend": backend}
+    threading.Thread(target=_agent_thread, args=(jid, job, backend), daemon=True).start()
+    return {"started": True, "backend": backend}
+
+
+@app.get("/api/jobs/{jid}/agent")
+def agent_status(jid: str, since: int = 0):
+    job = _job(jid)
+    st = job.agent or {"running": False, "events": [], "version": 0}
+    return {"running": st["running"], "events": st["events"][since:], "next": len(st["events"]),
+            "version": st["version"], "summary": st.get("summary"), "quality": st.get("quality"),
+            "cost_usd": st.get("cost_usd"), "tool_feedback": st.get("tool_feedback"),
+            "issues": st.get("issues", []), "backend": st.get("backend"),
+            "feedback_dir": st.get("feedback_dir")}
+
+
+class EditRequest(BaseModel):
+    actions: list[dict]
+
+
+class DatumEditRequest(BaseModel):
+    op: str
+    id: str | None = None
+    index: int = 0
+    value: str | float | None = None
+    priority: str | None = None
+    delta_mm: float | None = None
+    target_mm: float | None = None
+
+
+def _push_history(job: Job, kind: str = "scene") -> None:
+    if job.result.scene is None:
+        job.result.scene = Scene.from_result(job.result)
+    job.history.append((kind, deepcopy(job.result.scene), deepcopy(job.result.scale), deepcopy(job.result.datum)))
+    if len(job.history) > 25:
+        job.history.pop(0)
+
+
+@app.post("/api/jobs/{jid}/edit")
+async def edit_job(jid: str, req: EditRequest):
+    """Apply parametric Scene / Datum edits (walls, openings, fixtures, axes, constraints) and re-solve."""
+    job = _job(jid)
+
+    def _run():
+        _push_history(job)
+        notes = [apply_edit(job.result, a) for a in req.actions]
+        has_scene = any(a.get("op") not in DATUM_EDIT_OPS for a in req.actions)
+        has_datum = any(a.get("op") in DATUM_EDIT_OPS for a in req.actions)
+        if has_scene and (not has_datum or req.actions[-1].get("op") not in DATUM_EDIT_OPS):
+            recompute_rooms(job.result)
+            if job.result.datum is not None:
+                build_datum_model(job.result, filename=job.filename, extract_chains=False)
+        return notes
+
+    notes = await run_in_threadpool(_run)
+    out = summary(jid, job)
+    out["edit_notes"] = notes
+    return out
+
+
+@app.post("/api/jobs/{jid}/datum/edit")
+async def datum_edit(jid: str, req: DatumEditRequest):
+    """Live parametric editing of datum constraints, axis positions, and thickness classes."""
+    job = _job(jid)
+
+    def _run() -> str:
+        res = job.result
+        if res.datum is None:
+            build_datum_model(res, filename=job.filename, extract_chains=True)
+        dm = res.datum
+        assert dm is not None
+        _push_history(job, kind="datum")
+        op = req.op
+        if op == "set_constraint_value":
+            if not req.id or req.id not in dm.constraints:
+                raise HTTPException(404, f"Unknown constraint '{req.id}'.")
+            dc = dm.constraints[req.id]
+            if req.value is None:
+                raise HTTPException(400, "Missing value.")
+            val_mm = parse_length_mm(req.value)
+            if val_mm is None or val_mm <= 0:
+                raise HTTPException(400, f"Could not parse length '{req.value}'.")
+            idx = int(req.index)
+            if not (0 <= idx < len(dc.values_mm)):
+                raise HTTPException(400, f"Segment index {idx} out of range for {req.id}.")
+            old = dc.values_mm[idx]
+            dc.values_mm[idx] = float(val_mm)
+            if dc.priority == "reference":
+                dc.priority = "hard"
+            dc.provenance = Provenance("user", confidence=1.0)
+            sync_from_datum(res)
+            return f"Updated {req.id}[{idx}]: {old:.0f} → {val_mm:.0f} mm"
+        if op == "set_constraint_priority":
+            if not req.id or req.id not in dm.constraints:
+                raise HTTPException(404, f"Unknown constraint '{req.id}'.")
+            if req.priority not in ("hard", "soft", "reference"):
+                raise HTTPException(400, f"Invalid priority '{req.priority}'.")
+            dm.constraints[req.id].priority = req.priority
+            sync_from_datum(res)
+            return f"Set {req.id} priority to {req.priority}"
+        if op == "delete_constraint":
+            if not req.id or req.id not in dm.constraints:
+                raise HTTPException(404, f"Unknown constraint '{req.id}'.")
+            del dm.constraints[req.id]
+            sync_from_datum(res)
+            return f"Deleted constraint {req.id}"
+        if op == "move_axis":
+            if not req.id or req.id not in dm.axes:
+                raise HTTPException(404, f"Unknown axis '{req.id}'.")
+            ax = dm.axes[req.id]
+            old = ax.pos_mm
+            if req.target_mm is not None:
+                ax.pos_mm = float(req.target_mm)
+            elif req.delta_mm is not None:
+                ax.pos_mm += float(req.delta_mm)
+            else:
+                raise HTTPException(400, "Provide target_mm or delta_mm.")
+            ax.evidence_px = (
+                dm.transform.to_px(ax.pos_mm, 0.0)[0]
+                if ax.orientation == "v"
+                else dm.transform.to_px(0.0, ax.pos_mm)[1]
+            )
+            ax.provenance = Provenance("user", confidence=1.0)
+            sync_from_datum(res)
+            return f"Moved axis {req.id}: {old:.0f} → {ax.pos_mm:.0f} mm"
+        if op == "set_thickness_class":
+            if not req.id or req.id not in dm.thickness_classes:
+                raise HTTPException(404, f"Unknown thickness class '{req.id}'.")
+            if req.value is None:
+                raise HTTPException(400, "Missing thickness value.")
+            val_mm = parse_length_mm(req.value)
+            if val_mm is None or val_mm <= 0:
+                raise HTTPException(400, f"Invalid thickness '{req.value}'.")
+            tc = dm.thickness_classes[req.id]
+            old = tc.thickness_mm
+            tc.thickness_mm = float(val_mm)
+            tc.locked = True
+            tc.provenance = Provenance("user", confidence=1.0)
+            sync_from_datum(res)
+            return f"Updated thickness {req.id}: {old:.0f} → {val_mm:.0f} mm"
+        raise HTTPException(400, f"Unknown datum edit op '{op}'.")
+
+    note = await run_in_threadpool(_run)
+    out = summary(jid, job)
+    out["datum_note"] = note
+    return out
+
+
+@app.post("/api/jobs/{jid}/undo")
+async def undo_job(jid: str):
+    """Undo the last parametric Scene or Datum edit."""
+    job = _job(jid)
+    if not job.history:
+        raise HTTPException(400, "Nothing to undo.")
+
+    def _run():
+        snap = job.history.pop()
+        if len(snap) == 4:
+            kind, scene, scale, datum = snap
+        elif len(snap) == 3:
+            kind = "scene"
+            scene, scale, datum = snap
+        else:
+            kind = "scene"
+            scene, scale = snap
+            datum = job.result.datum
+        job.result.scene = scene
+        job.result.scale = scale
+        job.result.datum = datum
+        if kind == "datum" and datum is not None:
+            sync_from_datum(job.result)
+        else:
+            sync_from_scene(job.result, run_solver=False)
+
+    await run_in_threadpool(_run)
+    return summary(jid, job)
+
+
+@app.get("/api/jobs/{jid}/image.png")
+def image(jid: str):
+    ok, png = cv2.imencode(".png", _job(jid).result.page.gray)
+    return Response(png.tobytes(), media_type="image/png", headers={"Cache-Control": "max-age=3600"})
+
+
+@app.get("/api/jobs/{jid}/residual.png")
+def residual_image(jid: str):
+    """Full-resolution explain-away diff (green=explained, red=unexplained ink, blue=phantom model)."""
+    import numpy as np
+
+    res = _job(jid).result
+    if res.scene is None:
+        res.scene = Scene.from_result(res)
+    rep = compute_residual(res.scene, res, include_masks=True)
+    base = (res.page.gray.astype(np.float32) * 0.25 + 190.0).astype(np.uint8)
+    vis = cv2.cvtColor(base, cv2.COLOR_GRAY2BGR)
+    vis[rep.explained_mask > 0] = (60, 175, 75)
+    vis[rep.phantom_mask > 0] = (230, 110, 20)
+    vis[rep.unexplained_mask > 0] = (35, 35, 235)
+    ok, png = cv2.imencode(".png", vis)
+    return Response(png.tobytes(), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/jobs/{jid}/drawing.dxf")
+def dxf(jid: str, layers: str | None = None):
+    job = _job(jid)
+    fd, tmp_name = tempfile.mkstemp(suffix=".dxf")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        plan = job.result.plan
+        if layers is not None:  # export only the layers that are switched on
+            on = set(layers.split(","))
+            plan = deepcopy(plan)
+            if "wall_ext" not in on and "wall_int" not in on:
+                plan.walls, plan.openings = [], []
+            else:
+                plan.walls = [w for w in plan.walls if ("wall_ext" if w.exterior else "wall_int") in on]
+                ids = {w.id for w in plan.walls}
+                plan.openings = [o for o in plan.openings if o.wall in ids and (o.kind == "opening" or o.kind in on)]
+            plan.rooms = plan.rooms if "room" in on else []
+            plan.texts = plan.texts if "text" in on else []
+            plan.lines = plan.lines if "other" in on else []
+            plan.dims = plan.dims if "dimension" in on else []
+        plan_to_dxf(plan, tmp)
+        data = tmp.read_bytes()
+    finally:
+        tmp.unlink(missing_ok=True)
+    name = Path(job.filename).stem + ".dxf"
+    return StreamingResponse(io.BytesIO(data), media_type="application/dxf",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.get("/api/jobs/{jid}/scene.d2c.json")
+def datum_json(jid: str):
+    """Download the portable parametric datum CAD scene (.d2c.json v1)."""
+    job = _job(jid)
+    res = job.result
+    dm = res.datum if res.datum is not None else build_datum_model(res, filename=job.filename, extract_chains=True)
+    data = dm.to_json(indent=2).encode("utf-8")
+    name = Path(job.filename).stem + ".d2c.json"
+    return StreamingResponse(io.BytesIO(data), media_type="application/json",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+def main() -> None:
+    uvicorn.run(app, host="127.0.0.1", port=8765)
+
+
+if __name__ == "__main__":
+    main()
