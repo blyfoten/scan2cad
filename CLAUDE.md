@@ -9,7 +9,7 @@ All commands assume the repo root as cwd. There is no packaging config (no `pypr
 never bare `pytest`.
 
 ```bash
-python -m pytest tests/ -q                       # full suite (~30s, 15 tests, all passing)
+python -m pytest tests/ -q                       # full suite (~70s, 86 tests)
 python -m pytest tests/test_pipeline.py -v       # one file
 python -m pytest tests/test_pipeline.py::test_full_reconstruction_pipeline -v   # one test
 
@@ -25,19 +25,22 @@ python -m scan2cad.self_improvement.runner --auto-tune   # + hyperparameter sear
 
 `--eval-gt` is parsed and stored as `self.eval_gt` but never read — the flag does nothing.
 
-AI reading step and its benchmark (new; the drawings are not in the repo, see `realbench/README.md`):
+The current converter (the commands above belong to the first pipeline, which it does not use):
 
 ```bash
-python -m scan2cad.reading plan.pdf --model agy:gemini-4-neon-low --out out/   # DXF + JSON per floor plan
+python -m scan2cad.cad.web                                               # web app on 127.0.0.1:8765
+python -m scan2cad.reading plan.pdf --model agy:gemini-4-neon-low --out out/   # .dxf + .d2c.json per floor plan
+python -m scan2cad.cad.convert plan.pdf|saved.d2c.json out.dxf --no-ai   # trace lines, or export a saved plan
 python -m realbench.run --drawings DIR --model agy:gemini-4-neon-low           # score on real sheets
-python -m pytest tests/test_reading.py -q                                 # offline, ~3 s
+python -m bench.synth --count 12 --seed 1; python -m bench.run --converter scan2cad.cad.convert:convert
+python -m pytest tests/test_reading.py -q                                 # offline
 ```
 
-There is no linter or formatter configured, and the working tree is not a git repository.
+There is no linter or formatter configured.
 
 ## Architecture
 
-The core is a single linear pipeline, `FloorPlanReconstructor` in `scan2cad/pipeline.py`. Reading
+The first pipeline is linear: `FloorPlanReconstructor` in `scan2cad/pipeline.py`. Reading
 that one file end-to-end explains most of the system; every other module is a stage it calls.
 
 Raster in → dataclasses in `scan2cad/models.py` (`FloorPlanData` holding `Wall` / `Opening` / `Room`
@@ -75,12 +78,35 @@ Stage order in `reconstruct()`:
    Y grows up, and px are multiplied by `units_per_pixel`). `export()` writes `.dxf`, tries DWG
    conversion, and renders `.png` / `.jpg` / `_comparison.jpg`.
 
-### `scan2cad/reading/` is separate from the pipeline above
+## The current converter: `scan2cad/reading/` and `scan2cad/cad/`
 
-It does not use `FloorPlanReconstructor`. A vision model returns room, outline and opening positions
-(`schema.py`, `prompts.py`, `models.py`); `measure.py` moves each edge onto the nearest drawn line, picks the
-scale from the note, dimensions or room areas, and lists what does not add up; `pipeline.py` shows the model
-those problems once. Walls are the space between the rooms, not something the model lists.
+It does not use `FloorPlanReconstructor` or anything else in the pipeline above.
+
+`reading/`: a vision model returns room, outline and opening positions (`schema.py`, `prompts.py`,
+`models.py`); `measure.py` moves each edge onto the nearest drawn line, picks the scale from the note,
+dimensions or room areas, and lists what does not add up; `pipeline.py` shows the model those problems once.
+Walls are the space between the rooms, not something the model lists. `flatten.py` straightens photographed
+paper. `to_cad.py` cuts that space into walls and hands over a `DatumModel`. Changing a prompt or a schema
+invalidates `.reading_cache/`, so the next benchmark run costs model quota.
+
+`cad/` was the separate repository draw2cad:
+
+- `datum.py` is the plan format (`.d2c.json`): axes, thickness classes, walls hung on axes, openings, rooms,
+  constraints. Keep it pure data. `compile_to_plan()` gives the flat `plan.py` model that `dxf.py` writes.
+- `datum_solver.py` solves in three tiers: printed (`hard`), then `soft`, then image evidence. A lower tier can
+  never move a higher one. Conflicts are reported, never averaged away or clamped.
+- `convert.py` traces lines without AI; `result_from_datum()` wraps a finished plan (an AI reading or a saved
+  file) for the web app. Such jobs have `Job.prep = None`, and the refinement agent does not work on them yet.
+- `scene.py` and `solver.py` are the older scene graph. Wall and opening edits still go through it and are then
+  lifted into a new `DatumModel`; `carry_over()` moves constraints and dividers across. Datum edits
+  (`DATUM_EDIT_OPS`) must not be followed by `recompute_rooms()`, which would overwrite solved positions.
+- Tolerances are in mm or derived from scale, never tuned to one drawing. Swedish, metric and imperial
+  conventions live in `PROFILES` and `cad/standards/*.yaml`.
+
+Next steps: edit walls directly on the `DatumModel` and drop `scene.py`, let the agent work on AI readings,
+drag axes and dimensions in the web app, remove the first pipeline (ask the owner first).
+
+Never commit real drawings: this repository is public and they can show private people's names and addresses.
 
 ### Things that will mislead you if you only skim
 
