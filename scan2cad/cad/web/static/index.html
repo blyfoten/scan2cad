@@ -367,12 +367,13 @@ function renderSide() {
       <h3>Download</h3>
       <div class="row">
         <a class="btn primary" id="dl" href="/api/jobs/${j.id}/drawing.dxf">Download DXF</a>
+        <a class="btn" id="dldwg" href="/api/jobs/${j.id}/drawing.dwg" style="text-decoration:none" title="AutoCAD 2000 format, opens in every later version">DWG</a>
         <a class="btn" id="dldatum" href="/api/jobs/${j.id}/scene.d2c.json" style="text-decoration:none" title="Portable parametric datum CAD scene (.d2c.json v1)">.d2c.json</a>
       </div>
       <div class="row" style="margin-top:6px">
-        <label class="toggle small"><input type="checkbox" id="dlvis"> DXF: only visible layers</label>
+        <label class="toggle small"><input type="checkbox" id="dlvis"> DXF and DWG: only visible layers</label>
       </div>
-      <div class="small muted" style="margin-top:6px">Millimetres, 1 unit = 1 mm. Open DXF in AutoCAD, BricsCAD, LibreCAD or QCAD; .d2c.json preserves axes &amp; constraints.</div>
+      <div class="small muted" style="margin-top:6px">Millimetres, 1 unit = 1 mm. Open DXF in AutoCAD, BricsCAD, LibreCAD or QCAD, and DWG in AutoCAD or BricsCAD; .d2c.json preserves axes &amp; constraints.</div>
     </section>
     ${j.warnings.map(w => `<div class="note warn">${esc(w)}</div>`).join("")}
     <section>
@@ -637,9 +638,10 @@ async function pollAgent() {
 }
 
 function updateDownloadLink() {
-  const a = $("dl");
-  if (!a) return;
-  a.href = `/api/jobs/${job.id}/drawing.dxf` + ($("dlvis").checked ? `?layers=${[...visible].join(",")}` : "");
+  if (!$("dl")) return;
+  const query = $("dlvis").checked ? `?layers=${[...visible].join(",")}` : "";
+  $("dl").href = `/api/jobs/${job.id}/drawing.dxf${query}`;
+  $("dldwg").href = `/api/jobs/${job.id}/drawing.dwg${query}`;
 }
 
 async function rescale(url, body) {

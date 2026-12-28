@@ -24,14 +24,15 @@ the web app can still trace lines on your computer.
 
 ```bash
 python -m scan2cad.cad.web                      # web app at http://127.0.0.1:8765
-python -m scan2cad.reading plan.pdf --model agy:gemini-4-neon-low --out out/     # .dxf and .d2c.json per floor plan
+python -m scan2cad.reading plan.pdf --model agy:gemini-4-neon-low --out out/     # .dxf, .dwg and .d2c.json per floor plan
 python -m scan2cad.cad.convert plan.pdf out.dxf --no-ai                          # trace lines, no AI
-python -m scan2cad.cad.convert saved.d2c.json out.dxf                            # saved plan to DXF
+python -m scan2cad.cad.convert saved.d2c.json out.dxf                            # saved plan to DXF, or DWG if you name it out.dwg
 ```
 
-In the web app you can compare the plan with the drawing, edit walls, openings and dimensions, download DXF or
-`.d2c.json`, and open a saved `.d2c.json` again. DXF layers are named `A-VAGG-YTTER`, `A-DORR`, `A-FONSTER` and so on.
-DWG is not written directly; open the DXF in a CAD program and save it as DWG.
+In the web app you can compare the plan with the drawing, edit walls, openings and dimensions, download DXF, DWG or
+`.d2c.json`, and open a saved `.d2c.json` again. Layers are named `A-VAGG-YTTER`, `A-DORR`, `A-FONSTER` and so on.
+DWG files are in AutoCAD 2000 format and hold the same as the DXF. If you edit a dimension in a DWG, the CAD program
+redraws it in the Standard dimension style with 2.5 mm text; set that style's overall scale (DIMSCALE) to 100 first.
 
 ## Test
 

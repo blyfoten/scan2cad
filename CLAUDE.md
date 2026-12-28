@@ -29,8 +29,8 @@ The current converter (the commands above belong to the first pipeline, which it
 
 ```bash
 python -m scan2cad.cad.web                                               # web app on 127.0.0.1:8765
-python -m scan2cad.reading plan.pdf --model agy:gemini-4-neon-low --out out/   # .dxf + .d2c.json per floor plan
-python -m scan2cad.cad.convert plan.pdf|saved.d2c.json out.dxf --no-ai   # trace lines, or export a saved plan
+python -m scan2cad.reading plan.pdf --model agy:gemini-4-neon-low --out out/   # .dxf + .dwg + .d2c.json per floor plan
+python -m scan2cad.cad.convert plan.pdf|saved.d2c.json out.dxf|out.dwg --no-ai   # trace lines, or export a saved plan
 python -m realbench.run --drawings DIR --model agy:gemini-4-neon-low           # score on real sheets
 python -m bench.sheets.make --count 12 --seed 1                                # realistic generated sheets, see bench/sheets/README.md
 python -m realbench.run --sheets bench/cases/sheets/sheets.json --model ...    # score on those
@@ -101,6 +101,8 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
   constraints. Keep it pure data. `compile_to_plan()` gives the flat `plan.py` model that `dxf.py` writes.
 - `datum_solver.py` solves in three tiers: printed (`hard`), then `soft`, then image evidence. A lower tier can
   never move a higher one. Conflicts are reported, never averaged away or clamped.
+- `dwg.py` translates the drawing `dxf.py` builds into a DWG with ezdwg. A new entity type in `plan_to_doc()` needs a
+  branch in `dwg._add()`, or the DWG export raises.
 - `convert.py` traces lines without AI; `result_from_datum()` wraps a finished plan (an AI reading or a saved
   file) for the web app. Such jobs have `Job.prep = None`, and the refinement agent does not work on them yet.
 - `scene.py` and `solver.py` are the older scene graph. Wall and opening edits still go through it and are then

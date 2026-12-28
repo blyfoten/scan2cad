@@ -2,6 +2,8 @@
 
     python -m scan2cad.cad.convert drawing.pdf out.dxf [--no-ai] [--scale 100 --dpi 300]
     python -m scan2cad.cad.convert saved.d2c.json out.dxf
+
+Name the output .dwg to get a DWG instead.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from scan2cad.cad.datum import DatumModel, PageTransform, lift_from_plan
 from scan2cad.cad.datum_solver import solve_datum
 from scan2cad.cad.dim_chains import (_eval_faceref, _snap_coord_to_model, extract_dim_chain_candidates,
                                       promote_candidates)
+from scan2cad.cad.dwg import write_plan
 from scan2cad.cad.dxf import iter_polygons, plan_to_dxf
 from scan2cad.cad.ocr import parse_mm, read_text
 from scan2cad.cad.openings import WallPx, find_openings
@@ -921,14 +924,14 @@ def main() -> None:
         dm = DatumModel.load(args.input)
         report = solve_datum(dm)
         plan = dm.compile_to_plan()
-        plan_to_dxf(plan, args.output)
+        write_plan(plan, args.output)
         print(f"{len(plan.walls)} walls, {len(plan.openings)} openings, {len(plan.rooms)} rooms")
         for c in report.conflicts:
             print(" - conflict:", c.message)
         return
     user = {"scale": args.scale, "dpi": args.dpi} if args.scale and args.dpi else None
     res = analyze(args.input.read_bytes(), args.input.name, Options(use_ai=not args.no_ai, user_scale=user))
-    plan_to_dxf(res.plan, args.output)
+    write_plan(res.plan, args.output)
     print(f"{len(res.plan.walls)} walls, {len(res.plan.openings)} openings, {len(res.plan.rooms)} rooms; "
           f"scale {res.scale.sx:.3f}/{res.scale.sy:.3f} mm/px from {res.scale.source}")
     for n in res.scale.notes + res.warnings:

@@ -336,11 +336,12 @@ def to_result(plan: Plan, filename: str = ""):
 
 
 def write_cad(plan: Plan, stem: Path) -> cad.Plan:
-    """Write stem.dxf and the editable stem.d2c.json."""
-    from scan2cad.cad.dxf import plan_to_dxf
+    """Write stem.dxf, stem.dwg and the editable stem.d2c.json."""
+    from scan2cad.cad.dwg import write_plan
 
     model = to_datum(plan)
     flat = model.compile_to_plan()
-    plan_to_dxf(flat, stem.with_name(stem.name + ".dxf"))
+    for ending in (".dxf", ".dwg"):
+        write_plan(flat, stem.with_name(stem.name + ending))
     model.save(stem.with_name(stem.name + ".d2c.json"))
     return flat

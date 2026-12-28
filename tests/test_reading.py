@@ -462,6 +462,10 @@ def test_saved_plans_open_again_and_can_be_edited(tmp_path, monkeypatch):
     half = client.post(url + "/calibrate", json={"p1": [0, 0], "p2": [1000, 0], "mm": 500 * k}).json()
     assert half["scale"]["sx"] == pytest.approx(k / 2)
     assert client.get(url + "/drawing.dxf").status_code == 200
+    everything = client.get(url + "/drawing.dwg").content
+    walls = client.get(url + "/drawing.dwg?layers=wall_ext,wall_int").content
+    assert everything[:6] == walls[:6] == b"AC1015" and len(walls) < len(everything)
+    assert client.get(url + "/drawing.exe").status_code == 422
     assert client.post("/api/convert", files={"file": ("x.json", b'{"a": 1}')}).status_code == 422
 
 

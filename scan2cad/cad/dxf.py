@@ -141,7 +141,7 @@ def new_doc() -> ezdxf.document.Drawing:
     return doc
 
 
-def plan_to_dxf(plan: Plan, out: Path) -> None:
+def plan_to_doc(plan: Plan) -> ezdxf.document.Drawing:
     doc = new_doc()
     msp = doc.modelspace()
     L = {cat: {"layer": name} for cat, name in DEFAULT_LAYERS.items()}
@@ -202,4 +202,8 @@ def plan_to_dxf(plan: Plan, out: Path) -> None:
             angle = 0 if abs(q[1] - p[1]) < 1e-6 else 90
             msp.add_linear_dim(base=base, p1=p, p2=q, angle=angle, dimstyle="EZDXF", override=DIM_OVERRIDE,
                                dxfattribs=L[Category.DIMENSION]).render()
-    doc.saveas(out)
+    return doc
+
+
+def plan_to_dxf(plan: Plan, out: Path) -> None:
+    plan_to_doc(plan).saveas(out)

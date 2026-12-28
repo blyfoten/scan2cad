@@ -14,6 +14,7 @@ import uuid
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 import cv2
 import uvicorn
@@ -31,7 +32,8 @@ from scan2cad.cad.convert import (Options, Prepared, Result, analyze_prepared, b
                               sync_from_datum, sync_from_scene)
 from scan2cad.cad.datum import DatumModel, Provenance, parse_length_mm
 from scan2cad.cad.datum_solver import solve_datum
-from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter_polygons, plan_to_dxf,
+from scan2cad.cad.dwg import write_plan
+from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter_polygons,
                           sliding_door_symbol, window_symbol)
 from scan2cad.cad.feedback import FeedbackLog, latest_feedback
 from scan2cad.cad.layers import DEFAULT_LAYERS, Category
@@ -664,10 +666,10 @@ def residual_image(jid: str):
     return Response(png.tobytes(), media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
-@app.get("/api/jobs/{jid}/drawing.dxf")
-def dxf(jid: str, layers: str | None = None):
+@app.get("/api/jobs/{jid}/drawing.{fmt}")
+def drawing(jid: str, fmt: Literal["dxf", "dwg"], layers: str | None = None):
     job = _job(jid)
-    fd, tmp_name = tempfile.mkstemp(suffix=".dxf")
+    fd, tmp_name = tempfile.mkstemp(suffix=f".{fmt}")
     os.close(fd)
     tmp = Path(tmp_name)
     try:
@@ -685,12 +687,12 @@ def dxf(jid: str, layers: str | None = None):
             plan.texts = plan.texts if "text" in on else []
             plan.lines = plan.lines if "other" in on else []
             plan.dims = plan.dims if "dimension" in on else []
-        plan_to_dxf(plan, tmp)
+        write_plan(plan, tmp)
         data = tmp.read_bytes()
     finally:
         tmp.unlink(missing_ok=True)
-    name = Path(job.filename).stem + ".dxf"
-    return StreamingResponse(io.BytesIO(data), media_type="application/dxf",
+    name = Path(job.filename).stem + f".{fmt}"
+    return StreamingResponse(io.BytesIO(data), media_type="application/dxf" if fmt == "dxf" else "image/vnd.dwg",
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
