@@ -1,0 +1,20 @@
+[
+ {"file": "505078.pdf", "page": 1, "sha256": "e883006c5426152fce690dbf5437f41dd1cbe280094cc291ab9a4a27707bf6ee", "kinds": ["section"], "reference": null, "note": "wall and roof section"},
+ {"file": "529311.pdf", "page": 1, "sha256": "c5a8b7d39a9f7da6ad258ce62d9a32c6e686e8601e84b0ffe5d2b73813a4b4e2", "kinds": ["floor_plan"], "reference": "house-ground", "note": "lighting drawn over the plan"},
+ {"file": "529312.pdf", "page": 1, "sha256": "e81304f831acf83f0cc0b14b5985cb5fe8eb0f26d6308328d206748a5345764d", "kinds": ["floor_plan"], "reference": "house-ground", "note": "power cables drawn over the plan"},
+ {"file": "529313.pdf", "page": 1, "sha256": "b6c12e6bd1df0076a1989b4cf1f00bb52c5d4dee6970c04df6290912d4842443", "kinds": ["floor_plan"], "reference": "house-upper", "note": "lighting drawn over the plan"},
+ {"file": "529314.pdf", "page": 1, "sha256": "1e1a3da5af6c76d91ddd874ec9465f870fe643ba77529aa5cf98140ea78ddd03", "kinds": ["floor_plan"], "reference": "house-upper", "note": "few cables"},
+ {"file": "533875.pdf", "page": 1, "sha256": "46ec28404923dbc5b98f9f59973613e83a92015553535b14c9938af61d039052", "kinds": ["floor_plan"], "reference": "house-ground", "note": "ventilation, thin walls"},
+ {"file": "533875.pdf", "page": 2, "sha256": "46ec28404923dbc5b98f9f59973613e83a92015553535b14c9938af61d039052", "kinds": ["floor_plan"], "reference": "house-upper", "note": "ducts drawn over the plan"},
+ {"file": "533875.pdf", "page": 3, "sha256": "46ec28404923dbc5b98f9f59973613e83a92015553535b14c9938af61d039052", "kinds": ["perspective"], "reference": null, "note": "duct perspective with details"},
+ {"file": "533876.pdf", "page": 1, "sha256": "7aa4582ed41f4cb40cd460a3bbc10a47f246112a265723a63ef5bf9986a8afde", "kinds": ["floor_plan"], "reference": "house-ground", "note": "underfloor heating covers the plan"},
+ {"file": "533897.pdf", "page": 1, "sha256": "b719ba962344a9a880ab99972b33acb3a14d41cb3810c77e0de88c23b17208cc", "kinds": ["table"], "reference": null, "note": "form with text and tables"},
+ {"file": "533897.pdf", "page": 2, "sha256": "b719ba962344a9a880ab99972b33acb3a14d41cb3810c77e0de88c23b17208cc", "kinds": ["floor_plan"], "reference": "house-ground", "note": "scanned page, 1:100, load lines"},
+ {"file": "533898.pdf", "page": 1, "sha256": "48c42aac0250164a0a14023cf97c4fe96057b33bbbf32818655d4be16a495852", "kinds": ["floor_plan", "other", "detail"], "reference": null, "note": "foundation outline with drain pipe"},
+ {"file": "533899.pdf", "page": 1, "sha256": "a9d57a28a6a09bb9d06a13e638e4e4cd22d602da3edd9c8f79dfb01008cc4e64", "kinds": ["floor_plan"], "reference": null, "note": "plumbing measurements on a simplified plan"},
+ {"file": "535472.pdf", "page": 1, "sha256": "ecd3fefed6b0890907c7d18b2773fe397c0d0aca911f269f3481b79d4c24147a", "kinds": ["floor_plan"], "reference": "house-foundation", "note": "fully dimensioned foundation plan"},
+ {"file": "villa-sandstrom-planritning.width-1000.jpg", "page": 1, "sha256": "88a74f7c7ac38daccee28582533b9384c2716f13d0a7543ea0d9ae775038d338", "kinds": ["floor_plan"], "reference": "villa", "note": "1000 px image, no dimensions"},
+ {"file": "Typritning_A-40-1-100.jpg", "page": 1, "sha256": "55a54222303d5e2a017b03f7116e0532eedad4b9a52d54bda795f796d9fdb627", "kinds": ["floor_plan"], "reference": "example-ground", "note": "clean scan, two plans on the sheet", "other_plans": true},
+ {"file": "Typritning_A-40-1-110.jpg", "page": 1, "sha256": "946a5bcebc399b0ec2f30aebe2032b957c413d64583569be574b04017109edb4", "kinds": ["floor_plan"], "reference": null, "note": "clean scan"},
+ {"file": "IMG_6131.png", "page": 1, "sha256": "6dcbd3547965be58bee6936669310d903965eeb5962dca7d9f84923c1a2fe148", "kinds": ["floor_plan"], "reference": "house-ground", "note": "phone photo of a folded sheet"}
+]

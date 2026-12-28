@@ -45,3 +45,5 @@ scan2cad/ui/temp_sessions/
 /*.svg
 /*.png
 /*.jpg
+.reading_cache/
+realbench/runs/
