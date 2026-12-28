@@ -30,7 +30,7 @@ from shapely.ops import unary_union
 
 from scan2cad.cad.dxf import iter_polygons
 from scan2cad.cad.plan import DimChain, Opening as PlanOpening, Plan, Room as PlanRoom, Text, Wall as PlanWall, wall_solids
-from scan2cad.cad.scene import FIXTURE_KINDS, parse_module_width
+from scan2cad.cad.scene import FIXTURE_KINDS, Fixture, parse_module_width
 
 SCHEMA_VERSION = 1
 
@@ -501,6 +501,17 @@ class DatumModel:
         t = self.thickness_classes[w.thickness_class_id].thickness_mm
         return ax.pos_mm + w.face_coeff(face) * t
 
+    def set_thickness(self, class_id: str, thickness_mm: float) -> None:
+        """Change a thickness class. Wall ends that lie half a thickness in from a crossing wall's face stay flush with it."""
+        c = self.thickness_classes[class_id]
+        half, change = c.thickness_mm / 2, (thickness_mm - c.thickness_mm) / 2
+        for w in self.walls.values():
+            if w.thickness_class_id == class_id:
+                for end in (w.start, w.end):
+                    if end.axis_id and abs(abs(end.offset_mm) - half) < 0.1 * half:
+                        end.offset_mm += math.copysign(change, end.offset_mm)
+        c.thickness_mm = thickness_mm
+
     def _end_coord_along(self, host: Axis, end: WallEnd, wall_t: float) -> float:
         """Resolve a `WallEnd` into a scalar coordinate along `host.tangent`."""
         if end.axis_id is not None and end.axis_id in self.axes:
@@ -797,24 +808,11 @@ class DatumModel:
         plan.texts = list(self.texts)
         plan.lines = list(self.lines)
         for fx in self.fixtures.values():
-            rad = math.radians(fx.angle_deg)
-            ux, uy = math.cos(rad), math.sin(rad)
-            sgn = 1.0 if fx.side == "left" else -1.0
-            nx, ny = -uy * sgn, ux * sgn
-            x0, y0 = fx.pos_mm
-            L, D = fx.length_mm, fx.depth_mm
-            ring = [
-                (rnd(x0), rnd(y0)),
-                (rnd(x0 + ux * L), rnd(y0 + uy * L)),
-                (rnd(x0 + ux * L + nx * D), rnd(y0 + uy * L + ny * D)),
-                (rnd(x0 + nx * D), rnd(y0 + ny * D)),
-                (rnd(x0), rnd(y0)),
-            ]
-            plan.lines.append(ring)
+            shape = Fixture(fx.id, fx.kind, fx.pos_mm, fx.angle_deg, fx.length_mm, fx.depth_mm, 1 if fx.side == "left" else -1, fx.count)
+            plan.lines.extend([(rnd(x), rnd(y)) for x, y in line] for line in shape.polylines())
             if fx.label:
-                cx = x0 + 0.5 * ux * L + 0.5 * nx * D
-                cy = y0 + 0.5 * uy * L + 0.5 * ny * D
-                plan.texts.append(Text(fx.label, (rnd(cx), rnd(cy)), 180.0))
+                c = shape.outline_polygon().representative_point()
+                plan.texts.append(Text(fx.label, (rnd(c.x), rnd(c.y)), 180.0))
 
         # Overall exterior dimensions.
         ext = [w for w in plan.walls if w.exterior]

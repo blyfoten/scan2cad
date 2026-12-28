@@ -17,6 +17,7 @@ import json
 import math
 import re
 import time
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Callable
@@ -26,21 +27,22 @@ import numpy as np
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-from scan2cad.cad import ai
+from scan2cad.cad import ai, plan_edit
 from scan2cad.cad.convert import (Options, Params, Prepared, Result, add_dimensions, add_rooms, analyze_prepared,
-                              build_datum_model, prepare, r5, sync_from_datum, sync_from_scene)
+                              build_datum_model, merge_words, prepare, r5, sync_from_datum, sync_from_scene)
 from scan2cad.cad.datum import DatumConstraint, DatumModel, FaceRef, Provenance, ZoneDivider, parse_length_mm
 from scan2cad.cad.datum_solver import solve_datum
 from scan2cad.cad.dim_chains import _snap_coord_to_model
 from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter_polygons, plan_to_dxf,
                           sliding_door_symbol, window_symbol)
 from scan2cad.cad.feedback import FeedbackLog, action_region, build_report, pad, write_run_report
-from scan2cad.cad.ocr import parse_mm
+from scan2cad.cad.ocr import parse_mm, read_text
 from scan2cad.cad.plan import Opening, Wall, wall_solids
 from scan2cad.cad.raster import Page, render_region, render_vectors
 from scan2cad.cad.residual import compute_residual, render_residual_image
 from scan2cad.cad.scene import FIXTURE_KINDS, CollinearConstraint, ScalePrior, Scene
 from scan2cad.cad.solver import snap_segment_to_ink
+from scan2cad.cad.walls import remove_text
 
 MODEL = ai.MODEL  # claude-opus-5-5
 VIEW_MAX = 1400  # px, long side of images sent to the model
@@ -254,7 +256,9 @@ def checks(res: Result) -> dict:
                  "openings": {k: sum(o.kind == k for o in plan.openings) for k in ("door", "window", "opening")},
                  "rooms": [], "problems": []}
     areas = []
-    for w in res.words:  # areas written in the rooms, e.g. "16.0" (OCR may glue a symbol on: "16.0@")
+    records = [r for r in res.datum.rooms.values() if r.label_mm is not None] if res.direct else []
+    areas += [(Point(r.label_mm), r.written_area_m2) for r in records if r.written_area_m2]  # as the AI read them
+    for w in [] if res.direct else res.words:  # areas written in the rooms, e.g. "16.0" (OCR may glue a symbol on: "16.0@")
         t = re.sub(r"(m2|m²|[^\d.,])+$", "", w.text.strip())
         if _AREA.match(t):
             areas.append((Point(*res.to_mm(*w.center)), float(t.replace(",", "."))))
@@ -263,18 +267,22 @@ def checks(res: Result) -> dict:
         if o.kind in ("door", "opening"):
             c = o.center(plan.wall(o.wall))
             door_pts.append(Point(c))
+    dividers = [LineString([d.a_mm, d.b_mm]) for d in res.datum.dividers.values()] if res.direct else []
     for i, r in enumerate(plan.rooms):
         poly = Polygon(r.polygon)
         written = [a for p, a in areas if poly.contains(p)]
-        names = [n for n in r.name.split(" ") if n.isalpha() and len(n) > 2]
-        has_door = any(poly.exterior.distance(p) < 400 for p in door_pts)
+        names = ([c.name for c in records if poly.contains(Point(c.label_mm))] if res.direct
+                 else [n for n in r.name.split(" ") if n.isalpha() and len(n) > 2])
+        has_door = (any(poly.exterior.distance(p) < 400 for p in door_pts)
+                    or any(poly.exterior.distance(d.centroid) < 400 for d in dividers))  # open to the next room
         room = {"id": f"R{i}", "name": r.name, "area_m2": round(poly.area / 1e6, 1),
                 "written_area_m2": written or None, "has_door": has_door}
         out["rooms"].append(room)
         open_plan_match = len(written) > 1 and abs(poly.area / 1e6 - sum(written)) <= max(0.8, 0.06 * sum(written))
-        if (len(written) > 1 or len(set(names)) > 1 and len(names) >= 2) and not open_plan_match:
+        if (len(written) > 1 or len(names if res.direct else set(names)) > 1) and (res.direct or not open_plan_match):
             out["problems"].append(f"{room['id']} '{r.name}' looks like several rooms merged "
-                                   f"(names {names}, written areas {written}): a wall between them is missing")
+                                   f"(names {names}, written areas {written}): a wall between them is missing"
+                                   + (", or a divider if they are open to each other" if res.direct else ""))
         elif len(written) == 1 and abs(poly.area / 1e6 - written[0]) > max(0.6, 0.08 * written[0]):
             out["problems"].append(f"{room['id']} '{r.name}' is {poly.area / 1e6:.1f} m² but the drawing says "
                                    f"{written[0]} m²")
@@ -288,19 +296,21 @@ def checks(res: Result) -> dict:
                 nm == "RUM" and poly.contains(Point(pt))
                 for pt, nm in res.plan.meta.get("room_names", [])
             )
-            if not explicit_rum:
+            if res.direct or not explicit_rum:
                 out["problems"].append(f"{room['id']} has no name (no room label found inside it)")
     used = {i for i, w in enumerate(res.words) for r in plan.rooms
             if Polygon(r.polygon).contains(Point(*res.to_mm(*w.center)))}
-    stray = [w.text for i, w in enumerate(res.words) if i not in used and _is_room_word(w.text)
+    stray = [w.text for i, w in enumerate(res.words) if not res.direct and i not in used and _is_room_word(w.text)
              and (res.params.region is None or _inside(res.params.region, w.center))]
+    stray += [c.name for c in records if not any(Polygon(r.polygon).contains(Point(c.label_mm)) for r in plan.rooms)]
     if stray:
         out["problems"].append(f"room labels outside every recognised room (rooms not closed?): {stray[:10]}")
     ext = [w for w in plan.walls if w.exterior]
     if ext:
         x0, y0, x1, y1 = unary_union([w.polygon() for w in ext]).bounds
         out["outline_mm"] = [round(x1 - x0), round(y1 - y0)]
-    nums = sorted({v for w in res.words if (v := parse_mm(w.text)) and v >= 1000})
+    nums = sorted({v for w in res.words if (v := parse_mm(w.text)) and v >= 1000}
+                  | {v for c in (res.datum.constraints.values() if res.direct else ()) for v in c.values_mm if v >= 1000})
     if nums:
         out["written_dimensions_mm"] = nums[-12:]
     if res.solve_report is not None:
@@ -321,6 +331,15 @@ def checks(res: Result) -> dict:
                 f"{len(rep.unexplained_segments)} prominent unexplained linear strokes inside the plan "
                 f"(use view_drawing mode='residual' to inspect red unexplained ink)"
             )
+    if res.direct:
+        sc = res.datum.solve_cache or solve_datum(res.datum)
+        out["problems"] += [f"dimensions contradict each other: {c.message}" for c in sc.conflicts]
+        out["problems"] += sc.thickness_violations
+        off = sorted(((abs(v), cid, v) for cid, v in sc.reference_residuals_mm.items() if cid in res.datum.constraints
+                      and abs(v) > 25 + 0.01 * max(res.datum.constraints[cid].values_mm, default=0)), reverse=True)
+        out["problems"] += [f"dimension {cid} (only a check) is printed as {res.datum.constraints[cid].values_mm} mm but the plan "
+                            f"is {v:+.0f} mm off: a wall is misplaced or the dimension was misread" for _, cid, v in off[:8]]
+        out["dimensions"] = {p: sum(c.priority == p for c in res.datum.constraints.values()) for p in ("hard", "soft", "reference")}
     if not plan.walls:
         out["problems"].append("no walls recognised")
     return out
@@ -350,6 +369,43 @@ class Session:
     issues: list[dict] = field(default_factory=list)
     done: dict | None = None
     feedback: FeedbackLog | None = None  # where issue reports and manual fixes are saved
+
+    @classmethod
+    def for_plan(cls, res: Result) -> Session:
+        """A session that corrects a finished plan, instead of tracing the drawing. It works on its own copy."""
+        res = deepcopy(res)
+        if not res.words:  # the AI reader leaves no text positions behind
+            res.words = merge_words(res.page.words, read_text(res.page.gray))
+            res.walls.clean = remove_text(res.page.ink, res.words, res.walls.pen)
+        return cls(Prepared(res.page, res.words, None, None, {}), deepcopy(res.params), result=res)
+
+    @property
+    def corrects(self) -> bool:
+        return self.result is not None and self.result.direct
+
+    @property
+    def tools(self) -> list[dict]:
+        return PLAN_TOOLS if self.corrects else TOOLS
+
+    @property
+    def system(self) -> str:
+        return PLAN_SYSTEM if self.corrects else SYSTEM
+
+    def task(self) -> str:
+        """What to tell the model about this drawing, whichever program runs it."""
+        page, res = self.prep.page, self.result
+        about = (f"Page {page.gray.shape[1]} x {page.gray.shape[0]} px{', vector PDF' if page.vectors else ''}"
+                 f"{f', sheet {page.paper_mm[0]:.0f} x {page.paper_mm[1]:.0f} mm' if page.paper_mm else ''}"
+                 f"{f', {page.dpi:.0f} dpi' if page.dpi else ''}. {len(self.prep.words)} text items were recognised.")
+        if not self.corrects:
+            first = f" A first quick reading of the sheet: {json.dumps(self.prep.ai, ensure_ascii=False)}" if self.prep.ai else ""
+            return f"Convert this drawing to CAD. {about}{first}"
+        region = _plan_region(res)
+        where = f" The plan is in region {[round(max(0, v)) for v in region]}; leave other drawings on the sheet alone." if region else ""
+        title = res.plan.meta.get("title")
+        doubts = "".join(f"\n- {w}" for w in res.warnings)
+        return (f"Correct this floor plan{f' ({title})' if title else ''}. {about}{where}\nChecks of the plan as it is now:\n{_summary(res)}"
+                + (f"\nDoubts noted when it was read:{doubts}" if doubts else ""))
 
     def run(self) -> Result:
         opts = Options(use_ai=False, user_scale=self.user_scale, params=self.params)
@@ -471,6 +527,8 @@ TOOLS = [
                        "values_mm (numbers or metric/imperial strings), priority ('hard'|'soft'|'reference')}; "
                        "add_divider {x0, y0, x1, y1} (virtual open-plan zone divider, no wall drawn); "
                        "explain_conflict {} (returns minimal conflicting hard constraints and suggested drop); "
+                       "modify_constraint {id, values_mm, priority} (correct a misread dimension, or make it only a check with "
+                       "priority 'reference'); remove_constraints {ids}; remove_dividers {ids}; "
                        "rename_room {x, y, name}. Rooms and constraints re-solve automatically.",
         "input_schema": {"type": "object", "properties": {"actions": {"type": "array", "items": {
             "type": "object", "properties": {
@@ -480,6 +538,7 @@ TOOLS = [
                     "place_fixture", "remove_fixtures",
                     "add_constraint", "rename_room",
                     "move_axis", "merge_axes", "split_axis", "add_dim_chain", "add_divider", "explain_conflict",
+                    "modify_constraint", "remove_constraints", "remove_dividers",
                 ]},
                 "id": {"type": "string"},
                 "keep_id": {"type": "string"}, "drop_id": {"type": "string"},
@@ -516,7 +575,7 @@ TOOLS = [
         "description": "List the current walls, openings, rooms, fixtures or constraints with their ids and coordinates "
                        "(optionally only those inside a region), to target edits and constraints precisely.",
         "input_schema": {"type": "object", "properties": {
-            "kind": {"type": "string", "enum": ["walls", "openings", "rooms", "fixtures", "constraints", "axes"]}, "region": REGION},
+            "kind": {"type": "string", "enum": ["walls", "openings", "rooms", "fixtures", "constraints", "axes", "dividers"]}, "region": REGION},
             "required": ["kind"], "additionalProperties": False},
     },
     {
@@ -557,7 +616,20 @@ TOOLS = [
     },
 ]
 
-SYSTEM = """You turn scanned or printed architectural drawings (mostly Swedish house plans) into accurate CAD.
+REPORT = """Report back to the API & tools development team:
+You are also an advisor to the developers building the scan2cad API and the MCP tools you are using.
+- Whenever a tool, parameter, edit action, constraint, view mode, or error message has a shortcoming
+  (missing capability, awkward coordinate/ID workflow, imprecise snapping, slow/missing feedback, or forced
+  workaround), call `report_issue(category='tools', ...)` with the concrete problem and your suggested API
+  or tool improvement. Also call `report_issue` (with a tight `region`) for distinct pipeline bugs.
+- Keep all suggestions **general and reusable** across diverse architectural drawings (different drafting
+  styles, scales, layouts, and CAD exporters) — propose principled geometric/API improvements, never
+  hard-coded workarounds tailored to one specific drawing.
+- When calling `finish`, always write a candid, prioritized `tool_feedback` report for the dev team
+  covering: (1) shortcomings of the tools/API at hand, (2) concrete tool/API enhancements you suggest, and
+  (3) automatic pipeline failures you had to work around."""
+
+SYSTEM = f"""You turn scanned or printed architectural drawings (mostly Swedish house plans) into accurate CAD.
 A conversion pipeline builds a connected parametric SceneGraph (shared L/T/X wall junctions + 2D constraint
 solver); you are the architect who audits its work and refines it.
 
@@ -588,21 +660,63 @@ Work like this:
 5. Finish when walls, doors, windows, rooms and residuals match the drawing, or when further work would only
    be guessing. Never invent geometry that is not drawn; never change the scale without a measured reason.
 
-Report back to the API & tools development team:
-You are also an advisor to the developers building the scan2cad API and the MCP tools you are using.
-- Whenever a tool, parameter, edit action, constraint, view mode, or error message has a shortcoming
-  (missing capability, awkward coordinate/ID workflow, imprecise snapping, slow/missing feedback, or forced
-  workaround), call `report_issue(category='tools', ...)` with the concrete problem and your suggested API
-  or tool improvement. Also call `report_issue` (with a tight `region`) for distinct pipeline bugs.
-- Keep all suggestions **general and reusable** across diverse architectural drawings (different drafting
-  styles, scales, layouts, and CAD exporters) — propose principled geometric/API improvements, never
-  hard-coded workarounds tailored to one specific drawing.
-- When calling `finish`, always write a candid, prioritized `tool_feedback` report for the dev team
-  covering: (1) shortcomings of the tools/API at hand, (2) concrete tool/API enhancements you suggest, and
-  (3) automatic pipeline failures you had to work around.
+{REPORT}
 
 Be efficient: a handful of conversion runs and targeted zooms is normally enough. Keep your messages short;
 the user sees them as a progress log."""
+
+
+PLAN_SYSTEM = f"""You correct floor plans. An AI has read a drawing, mostly Swedish house plans, and code has turned that reading into
+an exact plan: walls on shared axes, openings hung on the walls, and printed dimensions as constraints that a solver makes
+exact. Most of it is right. Your job is to find what does not match the drawing, and to fix only that.
+
+Work like this:
+1. Look at the drawing (view_drawing mode='drawing') and at the plan on top of it (mode='overlay' with layers wall_ext, wall_int,
+   door, window, room, ids). Then zoom into the plan quarter by quarter, and compare: is every drawn wall there, with the right
+   thickness and ends? Every door and window, on the right wall, with the right width? Does each door hang on the right side and
+   open the right way? Are the rooms and their names right?
+2. mode='residual' shows what is drawn but not explained (red) and walls over blank paper (blue). Furniture, stairs, text and
+   dimension lines are red too: that is normal, and no reason to add walls. The listed problems are hints, not orders.
+3. Fix what is wrong with edit_plan. Everything you do not name stays as it is, ids included, so make small edits. A wall that is
+   there but wrong is changed (modify_wall, move_wall), not removed and added: removing it takes its doors and dimensions along.
+4. Read the note of every edit. "NOT done" means that nothing changed. A wall that is held by dimensions does not go where you
+   ask: if a printed dimension was misread, correct it with modify_constraint, or make it only a check with priority 'reference'.
+   If you see CONFLICTS, find the misread dimension and correct it, and leave no conflict behind.
+5. Look again at what you changed, then finish. Never invent what is not drawn. When the picture does not settle it, leave
+   the plan as it is and say so in the summary. If the plan is right, finish without edits.
+
+{REPORT}
+
+Be efficient: look at the whole plan once, at each part once, and at what you changed. Keep your messages short; the user sees
+them as a progress log."""
+
+PLAN_EDITS = (
+    "Correct the plan. Edits are made in order, and each is solved at once. Positions (x, y, x0, y0, target_px, delta_px) are PAGE "
+    "PIXELS (x right, y DOWN); sizes are millimetres. Actions: "
+    "add_wall {x0,y0,x1,y1, thickness_mm, exterior} (centre line between the ends you see; it is put exactly on the drawn wall "
+    "within snap_radius_px=4, and its ends are joined to the walls they meet; snap_to_ink=false to place it as given); "
+    "modify_wall {id, thickness_mm, exterior, x0,y0 (new start), x1,y1 (new end)} (doors stay where they are in the building); "
+    "move_wall {id, target_px OR delta_px OR delta_mm (up/right is +)} (sideways; walls that end at it follow, doors in those stay in place); "
+    "move_axis {id, target_px OR delta_px OR delta_mm} (all walls in line together); "
+    "merge_walls {ids} (pieces of one wall in line, also with a gap between them); "
+    "remove_walls {ids} or {region} (region cuts away only what is inside it); "
+    "add_opening {kind door|sliding_door|window|garage_door|opening, x, y (its centre, on the wall), wall_id, width_mm OR module "
+    "('9M', '10/15', '30/21'), and for a door hinge_x, hinge_y (the jamb it hangs on) and swing_x, swing_y (a point on the side it "
+    "opens to)}; modify_opening {id, any of the same fields} (use it for wrong swings and hinges); "
+    "remove_openings {ids} or {region}; "
+    "rename_room {x, y, name}; add_divider {x0,y0,x1,y1} (two rooms open to each other, no wall drawn); remove_dividers {ids}; "
+    "add_constraint {kind distance, wall_a, face_a, wall_b, face_b, mm} (a printed dimension; face = min (left/lower) | max "
+    "(right/upper) | center | outer | inner); {kind flush, wall_a, wall_b, face}; {kind collinear, wall_a, wall_b}; {kind room_area, "
+    "x, y, area_m2} (the printed area, used as a check); {kind scale, scale_mm_per_px} (only with a measured reason; makes all dimensions checks); "
+    "add_dim_chain {orientation 'v' for dimensions along x, 'h' along y, stops: axis ids, [wall_id, face] or page-px positions, values_mm, "
+    "priority hard|soft|reference}; modify_constraint {id, values_mm, priority}; remove_constraints {ids}; explain_conflict {}; "
+    "merge_axes {keep_id, drop_id}; split_axis {id, wall_ids}; "
+    "place_fixture {kind wardrobe_row|counter|appliance_row|stair|chimney|sanitary, x, y (centre), wall_id (only to put it against that "
+    "wall), side_x, side_y, length_mm, depth_mm, count, label, angle_deg}; remove_fixtures {ids} or {region}. Fixtures are optional."
+)
+
+PLAN_TOOLS = [{**t, "description": PLAN_EDITS} if t["name"] == "edit_plan" else t for t in TOOLS
+              if t["name"] not in ("run_conversion", "list_pens", "view_pens")]
 
 
 def run_tool(session: Session, name: str, args: dict) -> list[dict]:
@@ -624,6 +738,9 @@ def run_tool(session: Session, name: str, args: dict) -> list[dict]:
         layers = set(args["layers"]) if args.get("layers") else None
         png, cap = render_view(res, page.gray, args.get("region"), mode == "overlay", layers, page=page)
         return [{"type": "text", "text": cap}, _image_block(png)]
+
+    if session.corrects and name not in {t["name"] for t in PLAN_TOOLS}:
+        return [{"type": "text", "text": f"{name} is not available: this plan is already read. Correct it with edit_plan."}]
 
     if name == "run_conversion":
         p = session.params
@@ -702,14 +819,8 @@ def run_tool(session: Session, name: str, args: dict) -> list[dict]:
         fb = session.feedback
         regions = [action_region(a) for a in args["actions"]]
         before = [render_view(res, page.gray, r, True, page=page)[0] if fb and r else None for r in regions]
-        notes = [apply_edit(res, a) for a in args["actions"]]
+        notes = apply_edits(res, args["actions"])
         session.edits += args["actions"]
-        has_scene = any(a.get("op") not in DATUM_EDIT_OPS for a in args["actions"])
-        has_datum = any(a.get("op") in DATUM_EDIT_OPS for a in args["actions"])
-        if has_scene and (not has_datum or args["actions"][-1].get("op") not in DATUM_EDIT_OPS):
-            recompute_rooms(res)
-            if res.datum is not None:
-                build_datum_model(res, extract_chains=False)
         if fb:  # every manual fix is evidence of something the pipeline got wrong
             for a, r, b, note in zip(args["actions"], regions, before, notes):
                 rec = {"event": "edit", "action": a, "note": note, "region": r}
@@ -806,7 +917,22 @@ def _cut_wall(plan, wall: Wall, box: Polygon) -> int:
 
 DATUM_EDIT_OPS = frozenset({
     "move_axis", "merge_axes", "split_axis", "add_dim_chain", "add_divider", "explain_conflict",
+    "modify_constraint", "remove_constraints", "remove_dividers",
 })
+
+
+EDIT_FIELDS = frozenset(next(t for t in TOOLS if t["name"] == "edit_plan")
+                        ["input_schema"]["properties"]["actions"]["items"]["properties"])
+
+
+def apply_edits(res: Result, actions: list[dict], by: str = "agent", filename: str = "") -> list[str]:
+    """Apply edits in order and bring everything derived from the plan up to date. Returns a note for each."""
+    notes = [apply_edit(res, a, by) for a in actions]
+    if not res.direct and actions and actions[-1].get("op") not in DATUM_EDIT_OPS:
+        recompute_rooms(res)
+        if res.datum is not None:
+            build_datum_model(res, filename=filename, extract_chains=False)
+    return notes
 
 
 def _ensure_scene(res: Result) -> Scene:
@@ -823,10 +949,22 @@ def _fixture_bbox_px(scene: Scene, fx) -> list[int]:
     return [int(round(min(xs))), int(round(min(ys))), int(round(max(xs))), int(round(max(ys)))]
 
 
-def apply_edit(res: Result, a: dict) -> str:
-    """Apply one semantic/parametric edit to `res.scene` and synchronize `res.plan`."""
-    scene = _ensure_scene(res)
+def apply_edit(res: Result, a: dict, by: str = "agent") -> str:
+    """Apply one semantic/parametric edit to `res.scene`, or to `res.datum` for plans edited directly, and
+    synchronize `res.plan`."""
     op = a.get("op")
+    if by == "agent" and (unknown := sorted(set(a) - EDIT_FIELDS)):  # ignored, a misspelt field looks like a done edit
+        return f"{op} NOT done: there is no field {', '.join(unknown)}"
+    if res.direct and op not in DATUM_EDIT_OPS:
+        try:
+            note = plan_edit.apply(res.datum, a, res.page.ink, by)
+        except plan_edit.EditError as e:
+            return f"{op} NOT done: {e}"
+        if op == "add_constraint" and a.get("kind") == "scale":
+            res.scale.source, res.scale.confidence = by, 0.9
+        sync_from_datum(res)
+        return note
+    scene = _ensure_scene(res)
     try:
         if op == "add_wall":
             p0_px = (float(a["x0"]), float(a["y0"]))
@@ -1088,7 +1226,7 @@ def apply_edit(res: Result, a: dict) -> str:
             return "rename_room: no room at that point yet (the name will apply once one encloses it)"
 
         # --- Datum-axis & witness dimension-chain parametric operations ---
-        if op in ("move_axis", "merge_axes", "split_axis", "add_dim_chain", "add_divider", "explain_conflict"):
+        if op in DATUM_EDIT_OPS:
             dm = res.datum if res.datum is not None else build_datum_model(res, extract_chains=False)
             if op == "explain_conflict":
                 sc = solve_datum(dm)
@@ -1101,6 +1239,7 @@ def apply_edit(res: Result, a: dict) -> str:
                     return f"move_axis: unknown axis {aid}"
                 ax = dm.axes[aid]
                 old_mm = ax.pos_mm
+                before, put_back = {k: x.pos_mm for k, x in dm.axes.items()}, plan_edit.hold_openings(dm)
                 if a.get("target_px") is not None:
                     t_px = float(a["target_px"])
                     ax.pos_mm = dm.transform.to_mm(t_px, 0.0)[0] if ax.orientation == "v" else dm.transform.to_mm(0.0, t_px)[1]
@@ -1111,11 +1250,46 @@ def apply_edit(res: Result, a: dict) -> str:
                     ax.pos_mm += float(a["delta_mm"])
                 if ax.orientation in ("v", "h"):
                     ax.evidence_px = dm.transform.to_px(ax.pos_mm, 0.0)[0] if ax.orientation == "v" else dm.transform.to_px(0.0, ax.pos_mm)[1]
+                solve_datum(dm)
+                gone = put_back()  # doors in the walls that cross it stay where they are
                 sync_from_datum(res)
                 sc = dm.solve_cache
                 new_px = dm.transform.to_px(ax.pos_mm, 0.0)[0] if ax.orientation == "v" else dm.transform.to_px(0.0, ax.pos_mm)[1]
                 return (f"moved axis {aid} by {ax.pos_mm - old_mm:+.1f} mm -> CAD {ax.pos_mm:.0f} mm "
-                        f"(page px {new_px:.1f}; rank {sc.rank_hard}/{sc.total_vars}, DOF={sc.remaining_dof}, {sc.solve_ms:.2f} ms)")
+                        f"(page px {new_px:.1f}; rank {sc.rank_hard}/{sc.total_vars}, DOF={sc.remaining_dof}, {sc.solve_ms:.2f} ms)"
+                        + plan_edit.axis_shifts(dm, before, aid) + (f"; removed openings {gone}, whose wall no longer reaches them" if gone else ""))
+            if op in ("modify_constraint", "remove_constraints"):
+                ids = [a["id"]] if op == "modify_constraint" else list(a["ids"])
+                unknown = [i for i in ids if i not in dm.constraints]
+                if unknown:
+                    return f"{op} NOT done: there are no constraints {unknown}; list_items kind='constraints' shows them"
+                before = {k: x.pos_mm for k, x in dm.axes.items()}
+                if op == "remove_constraints":
+                    for i in ids:
+                        del dm.constraints[i]
+                    note = f"removed constraints {ids}"
+                else:
+                    c = dm.constraints[ids[0]]
+                    if not a.get("values_mm") and not a.get("priority"):
+                        return f"{op} NOT done: give values_mm or priority"
+                    vals = [parse_length_mm(v) for v in a.get("values_mm") or c.values_mm]
+                    if len(vals) != len(c.values_mm) or any(v is None or v < 0 for v in vals):
+                        return f"{op} NOT done: values_mm must be {len(c.values_mm)} valid lengths"
+                    if a.get("priority") not in (None, "hard", "soft", "reference"):
+                        return f"{op} NOT done: priority must be hard, soft or reference"
+                    c.values_mm, c.priority, c.provenance = vals, a.get("priority") or c.priority, Provenance(by)
+                    note = f"constraint {c.id} is now {c.priority} {c.values_mm} mm"
+                sync_from_datum(res)
+                conflicts = "".join(f"; CONFLICT: {c.message}" for c in dm.solve_cache.conflicts)
+                return note + plan_edit.axis_shifts(dm, before) + conflicts
+            if op == "remove_dividers":
+                unknown = [i for i in a["ids"] if i not in dm.dividers]
+                if unknown:
+                    return f"{op} NOT done: there are no dividers {unknown}; list_items kind='dividers' shows them"
+                for i in a["ids"]:
+                    del dm.dividers[i]
+                sync_from_datum(res)
+                return f"removed dividers {list(a['ids'])} ({len(res.plan.rooms)} rooms now)"
             if op == "merge_axes":
                 msg = dm.merge_axes(a["keep_id"], a["drop_id"])
                 sync_from_datum(res)
@@ -1196,7 +1370,8 @@ def list_items(res: Result, kind: str, region=None) -> str:
             mid = res.to_px((w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2)
             if region and not _inside(region, mid):
                 continue
-            rows.append(f"{w.id}: {px(w.a)} -> {px(w.b)}, {w.thickness:.0f} mm, "
+            a, b = plan_edit.visible_ends(res.datum, w.id) if res.direct else (w.a, w.b)
+            rows.append(f"{w.id}: {px(a)} -> {px(b)}, {w.thickness:.0f} mm, "
                         f"{'exterior' if w.exterior else 'interior'}, {w.length / 1000:.2f} m")
     elif kind == "openings":
         for o in plan.openings:
@@ -1232,6 +1407,9 @@ def list_items(res: Result, kind: str, region=None) -> str:
             st = sc.axis_status.get(aid, "image_anchored")
             merges = f", merged {len(ax.merge_shifts_mm)}x" if ax.merge_shifts_mm else ""
             rows.append(f"{aid} ({ax.orientation}): CAD {ax.pos_mm:.1f} mm, page px {px_val:.1f}, status={st}, walls={hosted}{merges}")
+    elif kind == "dividers":
+        for d in (res.datum.dividers.values() if res.datum is not None else ()):
+            rows.append(f"{d.id}: {px(d.a_mm)} -> {px(d.b_mm)}, rooms are separated here without a wall")
     elif kind == "constraints":
         if res.datum is not None and res.datum.constraints:
             sc = res.datum.solve_cache or solve_datum(res.datum)
@@ -1272,14 +1450,7 @@ def run_agent(prep: Prepared, on_event: Event | None = None, max_turns: int = MA
     client = anthropic.Anthropic()
     session = session or Session(prep)
     emit = on_event or (lambda e: None)
-    page = prep.page
-    intro = (f"Convert this drawing. Page {page.gray.shape[1]} x {page.gray.shape[0]} px"
-             f"{', vector PDF' if page.vectors else ''}"
-             f"{f', sheet {page.paper_mm[0]:.0f} x {page.paper_mm[1]:.0f} mm' if page.paper_mm else ''}"
-             f"{f', {page.dpi:.0f} dpi' if page.dpi else ''}. {len(prep.words)} text items were recognised.")
-    if prep.ai:
-        intro += f" A first quick reading of the sheet: {json.dumps(prep.ai, ensure_ascii=False)}"
-    messages: list[dict] = [{"role": "user", "content": intro}]
+    messages: list[dict] = [{"role": "user", "content": session.task()}]
     usage = {"input": 0, "output": 0, "cache_read": 0}
     for turn in range(max_turns):
         emit({"type": "turn", "turn": turn + 1})
@@ -1288,8 +1459,8 @@ def run_agent(prep: Prepared, on_event: Event | None = None, max_turns: int = MA
             max_tokens=16000,
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
-            system=SYSTEM,
-            tools=TOOLS,
+            system=session.system,
+            tools=session.tools,
             cache_control={"type": "ephemeral"},
             output_config={"effort": "high"},
             messages=messages,

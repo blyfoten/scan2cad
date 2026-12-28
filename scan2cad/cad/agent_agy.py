@@ -17,7 +17,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from scan2cad.cad.agent import SYSTEM, Event, Session
+from scan2cad.cad.agent import Event, Session
 from scan2cad.cad.convert import Prepared
 from scan2cad.cad.feedback import FeedbackLog, build_report, write_run_report
 
@@ -60,8 +60,8 @@ def run_agent_agy(
     state_dir = work / "state"
     agents_dir = work / ".agents"
     agents_dir.mkdir(parents=True, exist_ok=True)
-    with open(work / "prep.pkl", "wb") as f:
-        pickle.dump(prep, f)
+    with open(work / "session.pkl", "wb") as f:
+        pickle.dump(session, f)
 
     fb_dir = FeedbackLog(drawing, f"agy:{model}").dir
     session.feedback_dir = fb_dir  # type: ignore[attr-defined]
@@ -73,28 +73,25 @@ def run_agent_agy(
                 "command": sys.executable,
                 "args": [
                     "-m", "scan2cad.cad.mcp_server",
-                    "--prepared", str(work / "prep.pkl"),
+                    "--session", str(work / "session.pkl"),
                     "--state", str(state_dir),
                     "--feedback", str(fb_dir),
                     "--drawing", drawing,
                     "--backend", f"agy:{model}",
                 ],
+                "env": {"PYTHONPATH": str(Path(__file__).parents[2])},  # agy starts it in another folder
                 "timeoutSeconds": 600,
             }
         }
     }
     (agents_dir / "mcp_config.json").write_text(json.dumps(mcp_cfg, indent=2), encoding="utf-8")
 
-    page = prep.page
+    names = ", ".join(f"`{t['name']}`" for t in session.tools)
     prompt = (
-        f"{SYSTEM}\n\n"
+        f"{session.system}\n\n"
         f"TASK:\n"
-        f"Convert the drawing loaded in the `scan2cad` MCP server tools to CAD. "
-        f"Page {page.gray.shape[1]} x {page.gray.shape[0]} px"
-        f"{', vector PDF' if page.vectors else ''}"
-        f"{f', sheet {page.paper_mm[0]:.0f} x {page.paper_mm[1]:.0f} mm' if page.paper_mm else ''}. "
-        f"Use ONLY the `scan2cad` MCP server tools (`view_drawing`, `run_conversion`, `read_text`, "
-        f"`list_pens`, `view_pens`, `edit_plan`, `list_items`, `report_issue`, `finish`) via `call_mcp_tool` "
+        f"{session.task()}\n"
+        f"The drawing is loaded in the `scan2cad` MCP server. Use ONLY its tools ({names}) via `call_mcp_tool` "
         f"or direct MCP tool calls — do NOT run shell commands or inspect host files. "
         f"Important: as you work, also evaluate the `scan2cad` MCP API and tools themselves for the "
         f"development team. Whenever a tool, parameter, edit action, constraint, view mode, or error message "
@@ -102,8 +99,6 @@ def run_agent_agy(
         f"concrete improvement suggestion. Always end by calling the `scan2cad` `finish` tool with a thorough, "
         f"actionable `tool_feedback` report for the dev team covering tool/API shortcomings and suggested upgrades."
     )
-    if prep.ai:
-        prompt += f"\nA first quick reading of the sheet: {json.dumps(prep.ai, ensure_ascii=False)}"
 
     cmd = [
         exe,

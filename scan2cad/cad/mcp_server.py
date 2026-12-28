@@ -1,8 +1,8 @@
 """scan2cad's agent tools as an MCP server, so Claude Code can be the agent.
 
-    python -m scan2cad.cad.mcp_server --prepared prep.pkl --state state_dir
+    python -m scan2cad.cad.mcp_server --session session.pkl --state state_dir
 
-`prep.pkl` is a pickled `convert.Prepared` (the drawing, already loaded and OCR'd). After every
+`session.pkl` is a pickled `agent.Session`: the drawing, already loaded and OCR'd, and the plan if there is one. After every
 tool call that changes the reconstruction, the session is pickled to `state_dir/state.pkl`, so
 the web app can show progress and pick up the final result.
 """
@@ -19,7 +19,7 @@ import mcp_types as types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from scan2cad.cad.agent import SYSTEM, TOOLS, Session, run_tool
+from scan2cad.cad.agent import Session, run_tool
 from scan2cad.cad.feedback import FeedbackLog
 
 CHANGES = {"run_conversion", "edit_plan", "report_issue", "finish"}
@@ -40,7 +40,7 @@ def _content(block: dict):
 
 
 def build_server(session: Session, state_dir: Path) -> Server:
-    tools = [types.Tool(name=t["name"], description=t["description"], inputSchema=t["input_schema"]) for t in TOOLS]
+    tools = [types.Tool(name=t["name"], description=t["description"], inputSchema=t["input_schema"]) for t in session.tools]
 
     async def list_tools(ctx, params):
         return types.ListToolsResult(tools=tools)
@@ -58,19 +58,19 @@ def build_server(session: Session, state_dir: Path) -> Server:
             save_state(session, state_dir)
         return types.CallToolResult(content=[_content(b) for b in blocks], isError=is_error)
 
-    return Server("scan2cad", instructions=SYSTEM, on_list_tools=list_tools, on_call_tool=call_tool)
+    return Server("scan2cad", instructions=session.system, on_list_tools=list_tools, on_call_tool=call_tool)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--prepared", type=Path, required=True)
+    ap.add_argument("--session", type=Path, required=True)
     ap.add_argument("--state", type=Path, required=True)
     ap.add_argument("--feedback", type=Path, help="folder for issue reports and fix crops (feedback.py)")
     ap.add_argument("--drawing", default="drawing", help="drawing name for the feedback log")
     ap.add_argument("--backend", default="mcp", help="backend name for the feedback log")
     args = ap.parse_args()
-    with open(args.prepared, "rb") as f:
-        session = Session(pickle.load(f))
+    with open(args.session, "rb") as f:
+        session: Session = pickle.load(f)
     if args.feedback:
         session.feedback = FeedbackLog(args.drawing, args.backend, folder=args.feedback)
     args.state.mkdir(parents=True, exist_ok=True)

@@ -22,7 +22,7 @@ import threading
 import time
 from pathlib import Path
 
-from scan2cad.cad.agent import MODEL, SYSTEM, TOOLS, Event, Session
+from scan2cad.cad.agent import MODEL, Event, Session
 from scan2cad.cad.convert import Prepared
 from scan2cad.cad.feedback import FeedbackLog, build_report, write_run_report
 
@@ -68,28 +68,23 @@ def run_agent_claude_code(prep: Prepared, on_event: Event | None = None, session
     emit = on_event or (lambda e: None)
     work = Path(tempfile.mkdtemp(prefix="scan2cad_cc_"))
     state_dir = work / "state"
-    with open(work / "prep.pkl", "wb") as f:
-        pickle.dump(prep, f)
+    with open(work / "session.pkl", "wb") as f:
+        pickle.dump(session, f)
     fb_dir = FeedbackLog(drawing, "claude-code").dir  # created here so the caller knows where it is
     session.feedback_dir = fb_dir  # type: ignore[attr-defined]
     config = {"mcpServers": {"scan2cad": {
         "command": sys.executable,
-        "args": ["-m", "scan2cad.cad.mcp_server", "--prepared", str(work / "prep.pkl"), "--state", str(state_dir),
-                 "--feedback", str(fb_dir), "--drawing", drawing, "--backend", "claude-code"]}}}
+        "args": ["-m", "scan2cad.cad.mcp_server", "--session", str(work / "session.pkl"), "--state", str(state_dir),
+                 "--feedback", str(fb_dir), "--drawing", drawing, "--backend", "claude-code"],
+        "env": {"PYTHONPATH": str(Path(__file__).parents[2])}}}}  # it is started in another folder
     (work / "mcp.json").write_text(json.dumps(config), encoding="utf-8")
 
-    page = prep.page
-    prompt = (f"Convert the drawing loaded in the scan2cad tools to CAD. Page {page.gray.shape[1]} x "
-              f"{page.gray.shape[0]} px{', vector PDF' if page.vectors else ''}"
-              f"{f', sheet {page.paper_mm[0]:.0f} x {page.paper_mm[1]:.0f} mm' if page.paper_mm else ''}. "
-              f"Use only the scan2cad tools and end by calling finish.")
-    if prep.ai:
-        prompt += f" A first quick reading of the sheet: {json.dumps(prep.ai, ensure_ascii=False)}"
-    allowed = [f"mcp__scan2cad__{t['name']}" for t in TOOLS]
+    prompt = f"{session.task()}\nThe drawing is loaded in the scan2cad tools. Use only those and end by calling finish."
+    allowed = [f"mcp__scan2cad__{t['name']}" for t in session.tools]
     cmd = [exe, "-p", prompt, "--output-format", "stream-json", "--verbose",
            "--mcp-config", str(work / "mcp.json"), "--strict-mcp-config",
            "--tools", "", "--allowedTools", ",".join(allowed),
-           "--model", MODEL, "--append-system-prompt", SYSTEM, "--no-session-persistence"]
+           "--model", MODEL, "--append-system-prompt", session.system, "--no-session-persistence"]
 
     state_file = state_dir / "state.pkl"
     seen = {"mtime": 0.0}

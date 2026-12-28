@@ -211,6 +211,8 @@ def compute_residual(scene: Scene, res: Result, include_masks: bool = True) -> R
             continue
         pw = scene.wall_as_plan_wall(we)
         poly = pw.polygon()
+        if poly.is_empty:  # contradicting dimensions can leave a wall without thickness
+            continue
         pts = np.array([[int(round(scene.to_px(*c)[0])), int(round(scene.to_px(*c)[1]))]
                         for c in poly.exterior.coords], dtype=np.int32)
         x0, y0 = np.maximum(0, pts.min(axis=0))

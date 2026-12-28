@@ -479,10 +479,11 @@ function renderSide() {
       ${j.rooms.length ? `<div class="rooms">${j.rooms.map(r => `<span>${esc(r.name)}</span><span class="muted">${r.area.toString().replace(".", ",")} m²</span>`).join("")}</div>`
         : `<div class="muted small">No closed rooms found.</div>`}
     </section>
-    <section class="${j.traced ? "" : "hidden"}">
+    <section>
       <h3>AI agent</h3>
-      <div class="small muted">An AI architect inspects the overlay &amp; explain-away residual diff, tunes parameters,
-        and refines walls, openings, fixtures and constraints step by step.</div>
+      <div class="small muted">${j.traced ? `An AI architect inspects the overlay &amp; explain-away residual diff, tunes parameters,
+        and refines walls, openings, fixtures and constraints step by step.` : esc(j.agent_blocked || `An AI compares the plan with the drawing
+        and corrects walls, doors, windows, rooms and misread dimensions. The rest stays as it is, and Undo takes back the whole run.`)}</div>
       <div class="row" style="margin-top:8px">
         <select id="backend" ${agentState.running ? "disabled" : ""} style="font:inherit;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)">
           <option value="agy-neon" ${backendChoice === "agy-neon" ? "selected" : ""} ${server.agy?.available ? "" : "disabled"}>Antigravity CLI (Gemini 4 Neon High)</option>
@@ -490,7 +491,7 @@ function renderSide() {
           <option value="claude-code" ${backendChoice === "claude-code" ? "selected" : ""} ${server.claude_code?.available ? "" : "disabled"}>Claude Code (your subscription)</option>
           <option value="api" ${backendChoice === "api" ? "selected" : ""} ${server.ai_available ? "" : "disabled"}>Anthropic API (credits)</option>
         </select>
-        <button class="primary" id="agentbtn" ${agentState.running ? "disabled" : ""}>${agentState.running ? "Agent working…" : "Improve with AI agent"}</button>
+        <button class="primary" id="agentbtn" ${agentState.running || j.agent_blocked ? "disabled" : ""}>${agentState.running ? "Agent working…" : j.traced ? "Improve with AI agent" : "Correct with AI agent"}</button>
         ${agentState.cost_usd != null ? `<span class="muted small">~$${agentState.cost_usd}</span>` : ""}
       </div>
       <div class="small muted" style="margin-top:4px">${
