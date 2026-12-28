@@ -12,6 +12,8 @@ from shapely.ops import unary_union
 
 Pt = tuple[float, float]
 
+JOIN_MM = 1.0  # walls closer than twice this are drawn as touching
+
 
 @dataclass
 class Wall:
@@ -125,6 +127,18 @@ class Plan:
             lines=[[tuple(p) for p in pl] for pl in d.get("lines", [])],
             meta=d.get("meta", {}),
         )
+
+
+def wall_solids(walls: list[Wall]) -> tuple:
+    """Exterior walls, and the interior walls outside them, each as one shape without hairline seams."""
+    def tidy(g):
+        for d in (JOIN_MM, -2 * JOIN_MM, JOIN_MM):
+            g = g.buffer(d, join_style="mitre")
+        return g
+
+    ext = tidy(unary_union([w.polygon() for w in walls if w.exterior]))
+    inner = tidy(unary_union([w.polygon() for w in walls if not w.exterior]).difference(ext))
+    return ext, inner
 
 
 def rect(x0: float, y0: float, x1: float, y1: float) -> Polygon:

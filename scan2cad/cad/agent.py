@@ -36,7 +36,7 @@ from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter
                           sliding_door_symbol, window_symbol)
 from scan2cad.cad.feedback import FeedbackLog, action_region, build_report, pad, write_run_report
 from scan2cad.cad.ocr import parse_mm
-from scan2cad.cad.plan import Opening, Wall
+from scan2cad.cad.plan import Opening, Wall, wall_solids
 from scan2cad.cad.raster import Page, render_region, render_vectors
 from scan2cad.cad.residual import compute_residual, render_residual_image
 from scan2cad.cad.scene import FIXTURE_KINDS, CollinearConstraint, ScalePrior, Scene
@@ -162,8 +162,7 @@ def draw_plan(img: np.ndarray, res: Result, x0: float, y0: float, k: float, laye
         return int(round((x - x0) * k)), int(round((y - y0) * k))
 
     cuts = unary_union([o.cut(plan.wall(o.wall)) for o in plan.openings]) if plan.openings else None
-    ext_solid = unary_union([w.polygon() for w in plan.walls if w.exterior])
-    inner_solid = unary_union([w.polygon() for w in plan.walls if not w.exterior]).difference(ext_solid)
+    ext_solid, inner_solid = wall_solids(plan.walls)
     for solid, key in ((ext_solid, "wall_ext"), (inner_solid, "wall_int")):
         if key not in on:
             continue

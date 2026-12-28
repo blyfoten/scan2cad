@@ -29,7 +29,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from scan2cad.cad.dxf import iter_polygons
-from scan2cad.cad.plan import DimChain, Opening as PlanOpening, Plan, Room as PlanRoom, Text, Wall as PlanWall
+from scan2cad.cad.plan import DimChain, Opening as PlanOpening, Plan, Room as PlanRoom, Text, Wall as PlanWall, wall_solids
 from scan2cad.cad.scene import FIXTURE_KINDS, parse_module_width
 
 SCHEMA_VERSION = 1
@@ -657,6 +657,46 @@ class DatumModel:
                 self.walls[wid].axis_id = new_id
         return new_ax
 
+    def rescale(self, factor: float) -> None:
+        """Make everything `factor` times larger, for when the user sets the scale from a known length.
+
+        Dimensions become checks only: at the old scale they may have been bound to the wrong lengths.
+        """
+        def pt(p: Pt) -> Pt:
+            return p[0] * factor, p[1] * factor
+
+        self.transform.sx *= factor
+        self.transform.sy *= factor
+        for ax in self.axes.values():
+            ax.pos_mm *= factor
+            ax.merge_shifts_mm = [round(v * factor, 2) for v in ax.merge_shifts_mm]
+        for tc in self.thickness_classes.values():
+            tc.thickness_mm *= factor
+            tc.measured_mm *= factor
+        for w in self.walls.values():
+            for end in (w.start, w.end):
+                end.offset_mm *= factor
+                if end.free_mm is not None:
+                    end.free_mm *= factor
+        for fw in self.free_walls.values():
+            fw.a_mm, fw.b_mm, fw.thickness_mm = pt(fw.a_mm), pt(fw.b_mm), fw.thickness_mm * factor
+        for o in self.openings.values():
+            o.width_mm *= factor
+            o.offset_mm *= factor
+            o.anchor_offset_mm *= factor
+        for d in self.dividers.values():
+            d.a_mm, d.b_mm = pt(d.a_mm), pt(d.b_mm)
+        for f in self.fixtures.values():
+            f.pos_mm, f.length_mm, f.depth_mm = pt(f.pos_mm), f.length_mm * factor, f.depth_mm * factor
+        for r in self.rooms.values():
+            r.polygon_mm = [pt(p) for p in r.polygon_mm]
+            r.label_mm = pt(r.label_mm) if r.label_mm is not None else None
+        for t in self.texts:
+            t.pos, t.height = pt(t.pos), t.height * factor
+        self.lines = [[pt(p) for p in line] for line in self.lines]
+        for c in self.constraints.values():
+            c.priority = "reference"
+
     # --- Room derivation & Plan compilation ---
 
     def derive_rooms(self, fallback_footprint: Polygon | None = None) -> list[Polygon]:
@@ -699,9 +739,9 @@ class DatumModel:
         holes.sort(key=lambda p: -p.area)
         return holes
 
-    def compile_to_plan(self, fallback_footprint: Polygon | None = None, round_mm: float = 1.0) -> Plan:
+    def compile_to_plan(self, fallback_footprint: Polygon | None = None, round_mm: float = 0.1) -> Plan:
         """Compile this `DatumModel` into a flat `Plan` for DXF export, scoring, and overlays."""
-        rnd = (lambda v: float(round(v / round_mm) * round_mm)) if round_mm > 0 else float
+        rnd = (lambda v: round(round(v / round_mm) * round_mm, 6)) if round_mm > 0 else float
         plan = Plan()
         all_wall_ids = list(self.walls) + list(self.free_walls)
         for wid in all_wall_ids:
@@ -779,7 +819,7 @@ class DatumModel:
         # Overall exterior dimensions.
         ext = [w for w in plan.walls if w.exterior]
         if ext:
-            for poly in iter_polygons(unary_union([w.polygon() for w in ext]).buffer(1)):
+            for poly in iter_polygons(wall_solids(ext)[0]):
                 x0, y0, x1, y1 = (rnd(v) for v in poly.bounds)
                 if (x1 - x0) >= 2000 and (y1 - y0) >= 2000:
                     plan.dims.append(DimChain([(x0, y1), (x1, y1)], (0.0, 1000.0)))

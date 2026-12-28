@@ -117,12 +117,14 @@
 </head>
 <body>
 <header>
-  <h1>draw<span>2</span>cad</h1>
+  <h1>scan<span>2</span>cad</h1>
   <button class="primary" id="open">Open drawing…</button>
-  <input type="file" id="file" accept=".pdf,image/*" hidden>
-  <label class="toggle" title="Let Claude read the sheet (scale note, overall dimensions, room names)">
+  <input type="file" id="file" accept=".pdf,image/*,.json" hidden>
+  <select id="reader" title="How to turn the drawing into a plan"><option value="">Trace lines on this computer</option></select>
+  <label class="toggle" id="useairow" title="Let Claude read the sheet (scale note, overall dimensions, room names)">
     <input type="checkbox" id="useai" checked> AI assist</label>
   <span id="pagepick" class="hidden muted small">Page <input type="number" id="page" min="1" value="1" style="width:60px"></span>
+  <select id="planpick" class="hidden" title="Plans found on this sheet"></select>
   <div class="spacer"></div>
   <a class="btn small" href="/plan" target="_blank" style="text-decoration:none" title="Open the Parametric Datum CAD Architecture Plan">Plan</a>
   <span id="fname" class="muted small"></span>
@@ -133,8 +135,8 @@
     <div id="empty">
       <div>
         <h2>Drop a floor plan here</h2>
-        <div>PDF, JPG, PNG or TIFF: scans, phone photos or printed-to-PDF drawings.</div>
-        <div class="small" style="margin-top:10px">Everything runs on this computer; only the optional AI assist sends the image to Claude.</div>
+        <div>PDF, JPG, PNG or TIFF: scans, phone photos or printed-to-PDF drawings. Or a plan saved earlier (.d2c.json).</div>
+        <div class="small" style="margin-top:10px">Reading with AI sends the drawing to the model chosen above. Tracing runs on this computer, except for the optional AI assist.</div>
         <div style="margin-top:16px"><button class="primary" id="open2">Choose file…</button></div>
       </div>
     </div>
@@ -192,9 +194,11 @@ async function upload(file) {
   const fd = new FormData();
   fd.append("file", file);
   fd.append("use_ai", $("useai").checked);
+  const saved = file.name.toLowerCase().endsWith(".json");
+  fd.append("reader", saved ? "" : $("reader").value);
   fd.append("page", Math.max(0, (+$("page").value || 1) - 1));
   $("fname").textContent = file.name;
-  busy(true, $("useai").checked ? "Reading the drawing (OCR and AI)…" : "Reading the drawing…");
+  busy(true, saved ? "Opening the plan…" : $("reader").value ? "The AI is reading the drawing. This takes one to several minutes…" : $("useai").checked ? "Reading the drawing (OCR and AI)…" : "Reading the drawing…");
   try {
     const r = await fetch("/api/convert", { method: "POST", body: fd });
     if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
@@ -204,6 +208,12 @@ async function upload(file) {
     renderError(err.message);
   }
 }
+$("reader").onchange = () => $("useairow").classList.toggle("hidden", !!$("reader").value);
+$("planpick").onchange = async (e) => {
+  const r = await fetch(`/api/jobs/${e.target.value}`);
+  if (r.ok) show(await r.json(), true);
+  else renderError((await r.json()).detail || r.statusText);
+};
 $("page").onchange = () => lastFile && upload(lastFile);
 
 function busy(on, text) {
@@ -221,6 +231,8 @@ function show(data, fresh) {
   $("editbar").classList.remove("hidden");
   $("undobtn").disabled = !data.can_undo;
   renderToolOpts();
+  $("planpick").classList.toggle("hidden", !(data.plans?.length > 1));
+  $("planpick").innerHTML = (data.plans || []).map(p => `<option value="${esc(p.id)}" ${p.id === data.id ? "selected" : ""}>${esc(p.title)}</option>`).join("");
   $("pagepick").classList.toggle("hidden", data.pages <= 1);
   const img = $("img");
   const done = () => { busy(false); if (fresh) fit(); draw(); renderSide(); };
@@ -466,7 +478,7 @@ function renderSide() {
       ${j.rooms.length ? `<div class="rooms">${j.rooms.map(r => `<span>${esc(r.name)}</span><span class="muted">${r.area.toString().replace(".", ",")} m²</span>`).join("")}</div>`
         : `<div class="muted small">No closed rooms found.</div>`}
     </section>
-    <section>
+    <section class="${j.traced ? "" : "hidden"}">
       <h3>AI agent</h3>
       <div class="small muted">An AI architect inspects the overlay &amp; explain-away residual diff, tunes parameters,
         and refines walls, openings, fixtures and constraints step by step.</div>
@@ -832,6 +844,9 @@ viewer.addEventListener("pointerup", (e) => {
 
 fetch("/api/status").then(r => r.json()).then(s => {
   server = s;
+  $("reader").insertAdjacentHTML("afterbegin", (s.readers || []).map(r => `<option value="${esc(r.spec)}">Read with ${esc(r.label)}</option>`).join(""));
+  $("reader").selectedIndex = 0;
+  $("reader").onchange();
   backendChoice = s.default_backend || (s.agy?.available ? "agy-neon" : (s.claude_code?.available ? "claude-code" : "api"));
   if (!s.ai_available) { $("useai").checked = false; $("useai").parentElement.title = "No ANTHROPIC_API_KEY configured"; }
   if (job) renderSide();

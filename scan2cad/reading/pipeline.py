@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from scan2cad.reading import prompts, sheet as sheets
+from scan2cad.reading.flatten import flatten
 from scan2cad.reading.measure import Plan, measure
 from scan2cad.reading.models import DEFAULT_CACHE, Model
 from scan2cad.reading.output import draw_reading
@@ -66,7 +67,8 @@ def read_plan(sheet: sheets.Sheet, box, model: Model, title: str = "", scale_not
         prompt = (prompts.RETRY.replace("{problems}", "\n".join(f"- {p}" for p in plan.problems[:20]))
                   .replace("{previous}", json.dumps(reading, ensure_ascii=False, separators=(",", ":")))
                   .replace("{instructions}", instructions))
-    return best
+    best.sheet = sheet
+    return best if sheet.paper_mm_per_px and not sheet.rough_paper else flatten(best)
 
 
 def read_sheet(path: Path, model: Model, page: int = 0, looks: int = 2,

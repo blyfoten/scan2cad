@@ -1,6 +1,7 @@
 """The full conversion: drawing image/PDF -> reconstructed plan in mm -> layered DXF.
 
     python -m scan2cad.cad.convert drawing.pdf out.dxf [--no-ai] [--scale 100 --dpi 300]
+    python -m scan2cad.cad.convert saved.d2c.json out.dxf
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import re
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import cv2
@@ -22,12 +23,13 @@ from shapely.ops import unary_union
 from scan2cad.cad import ai
 from scan2cad.cad.datum import DatumModel, PageTransform, lift_from_plan
 from scan2cad.cad.datum_solver import solve_datum
-from scan2cad.cad.dim_chains import extract_dim_chain_candidates, promote_candidates
+from scan2cad.cad.dim_chains import (_eval_faceref, _snap_coord_to_model, extract_dim_chain_candidates,
+                                      promote_candidates)
 from scan2cad.cad.dxf import iter_polygons, plan_to_dxf
 from scan2cad.cad.ocr import parse_mm, read_text
 from scan2cad.cad.openings import WallPx, find_openings
-from scan2cad.cad.plan import DimChain, Opening, Plan, Room, Text, Wall
-from scan2cad.cad.raster import Page, Word, load, pen_width, render_vectors
+from scan2cad.cad.plan import DimChain, Opening, Plan, Room, Text, Wall, wall_solids
+from scan2cad.cad.raster import Page, Word, binarize, load, pen_width, render_vectors
 from scan2cad.cad.scale import PAPER_MM, Scale, initial_scale, prior_scale, refine_with_outline
 from scan2cad.cad.scene import Scene
 from scan2cad.cad.solver import SolveReport, solve
@@ -355,7 +357,7 @@ def add_dimensions(plan: Plan) -> None:
     ext = [w for w in plan.walls if w.exterior]
     if not ext:
         return
-    for poly in iter_polygons(unary_union([w.polygon() for w in ext]).buffer(1)):
+    for poly in iter_polygons(wall_solids(ext)[0]):
         x0, y0, x1, y1 = (r5(v) for v in poly.bounds)
         if (x1 - x0) < 2000 or (y1 - y0) < 2000:
             continue
@@ -605,9 +607,74 @@ def build_datum_model(res: Result, filename: str = "", extract_chains: bool = Tr
     if extract_chains:
         cands = extract_dim_chain_candidates(res.page, res.words, dm, dim_lines=res.scale.dim_lines)
         promote_candidates(dm, cands)
+    elif res.datum is not None:
+        lost = carry_over(res.datum, dm)
+        if lost:
+            res.warnings.append(f"Dimensions {', '.join(lost)} were removed because a wall they measured to is gone.")
     solve_datum(dm)
     res.datum = dm
     return dm
+
+
+def result_from_datum(dm: DatumModel, gray: np.ndarray | None = None) -> Result:
+    """A Result around a finished parametric plan: one read by AI, or one saved earlier.
+
+    gray is the picture the plan was read from; without it the plan is shown on white paper.
+    """
+    tr = dm.transform
+    if gray is None:
+        gray = np.full((max(1, round(tr.page_height_px)), max(1, round(tr.page_width_px))), 255, np.uint8)
+    H, W = gray.shape
+    ink = binarize(gray) if gray.min() < 250 else np.zeros_like(gray)
+    pen = pen_width(ink) if ink.any() else 2.0
+    thickest = max((t.thickness_mm for t in dm.thickness_classes.values()), default=300.0) / max(tr.mean_scale, 1e-6)
+    names = []  # room names survive wall edits through the same path as names found by the AI step
+    for r in dm.rooms.values():
+        if r.label_mm is not None:
+            x, y = tr.to_px(*r.label_mm)
+            names.append({"name": r.name, "x": x / W, "y": y / H})
+    notes = [str(p) for p in dm.meta.get("problems", [])]
+    res = Result(Plan(), Page(gray=gray, ink=ink, dpi=None, paper_mm=None, source="plan"),
+                 Scale(tr.sx, tr.sy, tr.scale_source, 0.3 if tr.scale_source.startswith(("typical", "room areas that"))
+                       or not tr.scale_source else 0.9),
+                 [], WallResult([], ink, np.zeros_like(gray), pen, thickest, "parametric plan", np.zeros_like(gray)), [],
+                 ai={"rooms": names}, warnings=notes, datum=dm)
+    sync_from_datum(res)
+    return res
+
+
+def carry_over(old: DatumModel, new: DatumModel) -> list[str]:
+    """Move constraints, zone dividers and printed areas from a plan to its re-lifted copy after a wall edit.
+
+    Wall and axis ids change when a plan is lifted again, so each dimension is tied to the faces now at the
+    same places. Returns the ids of the constraints whose faces are gone.
+    """
+    lost = []
+    for cid, c in old.constraints.items():
+        stops = []
+        for st in c.stops:
+            if st.kind == "axis" and st.target_id not in old.axes or st.kind == "wall_face" and st.target_id not in old.walls:
+                break
+            at = _eval_faceref(old, st)
+            ref, _ = _snap_coord_to_model(new, c.orientation, at, 30.0)
+            if ref is None:
+                break
+            stops.append(ref)
+        if c.orientation in ("v", "h") and len(stops) == len(c.stops) and stops:
+            nid = cid if cid not in new.constraints else new.next_id("C")
+            new.constraints[nid] = replace(c, id=nid, stops=stops)
+        else:
+            lost.append(cid)
+    new.dividers.update({k: v for k, v in old.dividers.items() if k not in new.dividers})
+    for r in new.rooms.values():
+        shape = Polygon(r.polygon_mm) if len(r.polygon_mm) > 2 else None
+        inside = [o for o in old.rooms.values() if shape is not None and o.label_mm is not None
+                  and shape.contains(Point(o.label_mm))]
+        if len(inside) == 1 and r.written_area_m2 is None:
+            r.written_area_m2 = inside[0].written_area_m2
+    new.meta.setdefault("problems", old.meta.get("problems", []))
+    new._seq = max(new._seq, old._seq)
+    return lost
 
 
 def sync_from_datum(res: Result) -> None:
@@ -615,7 +682,7 @@ def sync_from_datum(res: Result) -> None:
     if res.datum is None:
         return
     solve_datum(res.datum)
-    res.plan = res.datum.compile_to_plan(round_mm=1.0)
+    res.plan = res.datum.compile_to_plan()
     res.scale = Scale(
         res.datum.transform.sx, res.datum.transform.sy,
         res.scale.source, res.scale.confidence,
@@ -850,6 +917,15 @@ def main() -> None:
     ap.add_argument("--scale", type=float)
     ap.add_argument("--dpi", type=float)
     args = ap.parse_args()
+    if args.input.suffix.lower() == ".json":
+        dm = DatumModel.load(args.input)
+        report = solve_datum(dm)
+        plan = dm.compile_to_plan()
+        plan_to_dxf(plan, args.output)
+        print(f"{len(plan.walls)} walls, {len(plan.openings)} openings, {len(plan.rooms)} rooms")
+        for c in report.conflicts:
+            print(" - conflict:", c.message)
+        return
     user = {"scale": args.scale, "dpi": args.dpi} if args.scale and args.dpi else None
     res = analyze(args.input.read_bytes(), args.input.name, Options(use_ai=not args.no_ai, user_scale=user))
     plan_to_dxf(res.plan, args.output)

@@ -258,6 +258,17 @@ def _parse(text: str) -> dict:
 BACKENDS = {"claude": Claude, "claude-code": ClaudeCode, "gemini": Gemini, "agy": Antigravity, "replay": Replay}
 
 
+def available() -> list[dict]:
+    """Models this computer can use now, best first, for a menu. No request is made, so a sign-in may have expired."""
+    out = []
+    if shutil.which("agy") or shutil.which("agy", path=str(Path.home() / ".local" / "bin")):
+        out.append({"spec": "agy:gemini-4-neon-low", "label": "Gemini Neon, your Antigravity plan"})
+        out.append({"spec": "agy:claude-opus-5-5-high", "label": "Claude Opus 5.5, your Antigravity plan"})
+    if shutil.which("claude"):
+        out.append({"spec": "claude-code:opus", "label": "Claude Opus, your Claude plan"})
+    return out
+
+
 def open_model(spec: str, effort: str = "high") -> Model:
     kind, _, name = spec.partition(":")
     if kind not in BACKENDS or not name:

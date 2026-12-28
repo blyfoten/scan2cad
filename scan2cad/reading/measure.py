@@ -5,10 +5,13 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+import cv2
 import numpy as np
 from shapely.affinity import scale as scale_geom, translate
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
+
+from scan2cad.reading.sheet import Sheet
 
 # Fractions of the plan's larger side, so they hold for any scale or resolution.
 SNAP_REACH = 0.010  # how far an edge may move: about 140 mm in a 14 m house
@@ -16,6 +19,7 @@ MERGE_GAP = 0.0025  # gaps between rooms narrower than this are reading noise, n
 INK_COVER = 0.30  # share of an edge that must have ink under it to count as a line
 CLEAR_COVER = 0.55  # ... and to be worth a long move; a faint match far away is often the wall's other face
 AREA_TOLERANCE = 0.03
+SWING_COVER = 0.8  # share of a door's quarter circle that must be drawn
 SCALE_TOLERANCE = 0.02
 TYPICAL_DOOR = 850.0  # mm between the jambs of an ordinary room door; only used when a sheet gives no scale
 
@@ -24,6 +28,7 @@ TYPICAL_DOOR = 850.0  # mm between the jambs of an ordinary room door; only used
 class Opening:
     kind: str
     shape: Polygon
+    swing: tuple | None = None  # doors whose swing is drawn: the hinge, and the tip of the open leaf
 
     @property
     def width(self) -> float:
@@ -53,6 +58,9 @@ class Plan:
     problems: list[str] = field(default_factory=list)
     unsnapped: int = 0
     edges: int = 0
+    dimensions: list[tuple] = field(default_factory=list)  # printed value in mm, start point, end point
+    sheet: Sheet | None = None  # the picture that was measured
+    origin_px: tuple[float, float] = (0.0, 0.0)  # where (0, 0) of this plan is in that picture
 
 
 class Ink:
@@ -199,6 +207,42 @@ def _snap_jambs(a, b, ink: Ink, half: float) -> tuple[np.ndarray, np.ndarray]:
     return out[0], out[1]
 
 
+def _find_swing(ink: Ink, a: np.ndarray, b: np.ndarray, depth: float) -> tuple | None:
+    """Hinge and open leaf tip of the door between jambs a and b, from the arc drawn on the sheet."""
+    width = float(np.hypot(*(b - a)))
+    if width < 12:
+        return None
+    H, W = ink.dark.shape
+    x0, y0 = np.maximum(0, np.floor(np.minimum(a, b) - 1.5 * width)).astype(int)
+    x1, y1 = np.minimum((W, H), np.ceil(np.maximum(a, b) + 1.5 * width)).astype(int)
+    # Door arcs are often drawn in a thin grey line, so look for anything darker than the paper around it.
+    part = ink.dark[y0:y1, x0:x1]
+    paper = cv2.morphologyEx(part, cv2.MORPH_OPEN, np.ones((15, 15), np.uint8))
+    lines = (part - paper > 0.08).astype(np.uint8)
+    # One search step must not jump over a line, so work at about 60 px to the door, keeping every line.
+    pool = max(1, round(width / 60))
+    lines = cv2.dilate(lines, np.ones((pool, pool), np.uint8), anchor=(0, 0))[::pool, ::pool]
+    near = cv2.dilate(lines, np.ones((3, 3), np.uint8))
+    turn = np.radians(np.linspace(8, 82, 50))
+    swing = np.column_stack([np.cos(turn), np.sin(turn)])
+    size = np.arange(0.8 * width, 1.04 * width, pool)
+    best = (SWING_COVER, None)
+    for hinge, other in ((a, b), (b, a)):
+        u = (other - hinge) / width
+        for n in (np.array([-u[1], u[0]]), np.array([u[1], -u[0]])):
+            for lift in (0.5, 0.25, 0.0, -0.25, -0.5):  # hung on the near face, inside the wall, on the far face
+                for inset in np.arange(0, 0.1 * width, pool):  # leaves often hang inside a frame
+                    c = hinge + u * inset + n * depth * lift
+                    arc = c + size[:, None, None] * (swing @ np.array([u, n]))
+                    x, y = np.moveaxis(((arc - [x0, y0]) / pool).astype(int), -1, 0)
+                    ok = (x >= 0) & (y >= 0) & (x < near.shape[1]) & (y < near.shape[0])
+                    hit = np.where(ok, near[np.clip(y, 0, near.shape[0] - 1), np.clip(x, 0, near.shape[1] - 1)], 0)
+                    cover = hit.mean(axis=1)
+                    if cover.max() > best[0]:
+                        best = (cover.max(), (tuple(c), tuple(c + size[cover.argmax()] * n)))
+    return best[1]
+
+
 def _scale(reading: dict, rooms: list[Room], doors: list[float], paper: float | None, note: float | None,
            rough_paper: bool = False):
     """mm per pixel, where it came from, and any disagreement between the sources."""
@@ -314,7 +358,8 @@ def measure(reading: dict, gray: np.ndarray, paper_mm_per_px: float | None = Non
             continue
         depth = rough.area / max(math.dist(a, b), 1)
         a2, b2 = _snap_jambs(a, b, ink, max(3.0, depth * 0.4))
-        openings.append(Opening(o["kind"], cut_opening(solid, a2, b2, thickest) or rough))
+        swing = _find_swing(ink, a2, b2, depth) if o["kind"] == "door" else None
+        openings.append(Opening(o["kind"], cut_opening(solid, a2, b2, thickest) or rough, swing))
         if o["kind"] == "door":
             doors.append(math.dist(a2, b2))
     walls = _areas_only(solid.difference(unary_union([_grow(o.shape) for o in openings]))) if openings else solid
@@ -334,11 +379,16 @@ def measure(reading: dict, gray: np.ndarray, paper_mm_per_px: float | None = Non
     def out(g):
         return translate(scale_geom(g, k, k, origin=(ox, oy)), -ox, -oy)
 
+    def point(p) -> tuple[float, float]:
+        return (p[0] - ox) * k, (p[1] - oy) * k
+
     return Plan(walls=out(walls), outline=out(outline),
                 rooms=[Room(r.name, r.printed_area_m2, out(r.shape)) for r in rooms],
-                openings=[Opening(o.kind, out(o.shape)) for o in openings],
+                openings=[Opening(o.kind, out(o.shape), o.swing and tuple(map(point, o.swing))) for o in openings],
                 title=title, mm_per_px=k, scale_source=source, problems=problems,
-                unsnapped=ink.missed, edges=ink.edges)
+                unsnapped=ink.missed, edges=ink.edges, origin_px=(ox, oy),
+                dimensions=[(d["value_mm"], point((d["start"]["x"], d["start"]["y"])),
+                             point((d["end"]["x"], d["end"]["y"]))) for d in reading.get("dimensions", [])])
 
 
 def _grow(shape: Polygon) -> Polygon:

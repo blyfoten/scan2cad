@@ -14,21 +14,21 @@ pip install -r requirements.txt          # plus google-genai or anthropic for th
 python -m realbench.run --drawings DIR --model agy:gemini-4-neon-low --jobs 6
 
 # Any other converter that writes DXF
-python -m realbench.run --drawings DIR --name draw2cad --cwd ../draw2cad \
-    --command "python -m draw2cad.convert {input} {output} --no-ai"
+python -m realbench.run --drawings DIR --name tracing \
+    --command "python -m scan2cad.cad.convert {input} {output} --no-ai"
 ```
 
-DXF files, JSON and `results.json` go to `realbench/runs/`. Model answers are kept in `.reading_cache/`, so
+DXF files, editable `.d2c.json` plans and `results.json` go to `realbench/runs/`. Model answers are kept in `.reading_cache/`, so
 running again costs nothing.
 
 ## Results (2026-12-28)
 
 | Reader | Sheets | Mean wall F1 | Doors found | Windows found |
 | --- | --- | --- | --- | --- |
-| `agy:gemini-4-neon-low`, 2 looks | 12 | 0.88 | 94% | 96% |
-| draw2cad, AI off | 12 | 0.22 | 14% | 7% |
+| `agy:gemini-4-neon-low`, 2 looks | 12 | 0.87 | 94% | 96% |
+| Line tracing (`scan2cad.cad.convert --no-ai`) | 12 | 0.22 | 14% | 6% |
 
-Eleven sheets score 0.85 to 0.99. The phone photo scores 0.40: it finds 7 of 8 doors, but the paper is creased
+Eleven sheets score 0.80 to 0.98. The phone photo scores 0.39: it finds 7 of 8 doors, but the paper is creased
 and its size had to be judged from corners at the edge of the photo, so the plan comes out 2 to 4 % too large.
 Ten of the twelve sheets show the same house, so this says little about other kinds of building.
 Higher thinking levels were tried on five sheets and were slower without being clearly better.
@@ -37,6 +37,7 @@ Higher thinking levels were tried on five sheets and were slower without being c
 
 - **walls**: F1 at 50 mm. "Found" is the share of true wall faces with a drawn line within 50 mm, "right" is
   the share of drawn wall lines that are within 50 mm of a true face. Position on the page is free. Size is not.
+  Lines where an exterior and an interior wall meet are not counted.
 - **doors, windows**: matched / true, and how many were drawn in total.
 - **size**: how much too wide and too tall the result is, in mm.
 

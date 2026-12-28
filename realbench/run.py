@@ -54,8 +54,8 @@ def run_model(spec: str, effort: str, path: Path, page: int, out: Path, looks: i
               plans: bool = True) -> tuple[list[Path], dict]:
     """plans=False only asks what is on the sheet, which is all that can be scored without a reference."""
     from scan2cad.reading.models import open_model
-    from scan2cad.reading.output import write_dxf, write_json
     from scan2cad.reading.pipeline import SheetReading, list_drawings, load_upright, read_sheet
+    from scan2cad.reading.to_cad import write_cad
 
     model = open_model(spec, effort)
     if plans:
@@ -65,8 +65,7 @@ def run_model(spec: str, effort: str, path: Path, page: int, out: Path, looks: i
     files = []
     for i, plan in enumerate(result.plans, 1):
         files.append(out.with_name(f"{out.stem}-{i}.dxf"))
-        write_dxf(plan, files[-1])
-        write_json(plan, files[-1].with_suffix(".json"))
+        write_cad(plan, files[-1].with_suffix(""))
     calls = model.calls
     return files, {"kinds": sorted({d["kind"] for d in result.drawings}),
                    "open_problems": sum(len(p.problems) for p in result.plans), "failures": result.failures,

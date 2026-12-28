@@ -20,7 +20,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from scan2cad.cad.dxf import iter_polygons
-from scan2cad.cad.plan import DimChain, Opening, Plan, Pt, Room, Text, Wall
+from scan2cad.cad.plan import DimChain, Opening, Plan, Pt, Room, Text, Wall, wall_solids
 
 if TYPE_CHECKING:
     from scan2cad.cad.convert import Result
@@ -1180,7 +1180,7 @@ class Scene:
         # Regenerate overall exterior dimensions from solved exterior geometry.
         ext = [w for w in plan.walls if w.exterior]
         if ext:
-            for poly in iter_polygons(unary_union([w.polygon() for w in ext]).buffer(1)):
+            for poly in iter_polygons(wall_solids(ext)[0]):
                 x0, y0, x1, y1 = (rnd(v) for v in poly.bounds)
                 if (x1 - x0) >= 2000 and (y1 - y0) >= 2000:
                     plan.dims.append(DimChain([(x0, y1), (x1, y1)], (0.0, 1000.0)))
