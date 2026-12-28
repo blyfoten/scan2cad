@@ -385,8 +385,8 @@ class RoomRecord:
 class FaceRef:
     """Structured reference to either an axis (`kind="axis"`) or a wall face (`kind="wall_face"`)."""
 
-    kind: str  # "axis" | "wall_face"
-    target_id: str  # axis_id or wall_id
+    kind: str  # "axis" | "wall_face" | "thickness"
+    target_id: str  # axis_id, wall_id or thickness class id
     face: str = "center"  # for wall_face: "neg" | "center" | "pos" | "outer" | "inner"
 
 
@@ -415,6 +415,8 @@ class DatumConstraint:
     weight: float = 10.0
     rounding_tol_mm: float = 5.0
     hold: str = "auto"  # "auto" | "start" | "end" | "both"
+    construction: bool = False  # not on the drawing: added by constrain() so that the plan is fully constrained
+    derived: bool = False  # a "reference" that follows from the others and always agrees with them
     provenance: Provenance = field(default_factory=Provenance)
 
 
@@ -960,7 +962,7 @@ class DatumModel:
                 values_mm=[float(x) for x in v.get("values_mm", [])],
                 weight=float(v.get("weight", 10.0)),
                 rounding_tol_mm=float(v.get("rounding_tol_mm", 5.0)),
-                hold=v.get("hold", "auto"), provenance=_prov(v.get("provenance")),
+                hold=v.get("hold", "auto"), construction=bool(v.get("construction")), derived=bool(v.get("derived")), provenance=_prov(v.get("provenance")),
             )
         m.texts = [Text(t["text"], tuple(t["pos"]), float(t.get("height", 200.0)), float(t.get("angle", 0.0)))
                    for t in data.get("texts", [])]

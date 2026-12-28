@@ -108,6 +108,12 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
 - `plan_edit.py` edits those plans straight on the `DatumModel`: one edit, one solve, and nothing else may move. An edit
   that can't be done raises `EditError` and changes nothing. Never send a direct plan through `Scene` to edit it: that
   lifts all walls again and splits them.
+- `constrain.py` keeps those plans exactly constrained: one constraint per axis and thickness, no more, no fewer. Printed
+  dimensions decide (`hard`) or follow (`derived`, always equal to the plan); what is missing is filled with `construction`
+  dimensions named `K_…`. Every edit goes `release()`, edit, `constrain()`. When the user changes a dimension,
+  `set_dimension()` makes it decide and lets another follow. When the agent corrects one, the others keep what the sheet
+  says and those that disagree become checks. Doors, names and free ends keep their distance to the nearest wall by rule;
+  that is not stored as a constraint.
 - `agent.py` lets a model correct either kind. `Session.for_plan(res)` gives it a copy of a direct plan, with its own
   prompt and tools (`PLAN_SYSTEM`, `PLAN_EDITS`, `PLAN_TOOLS`). A saved plan opened without its picture can't be corrected.
 - `scene.py` and `solver.py` are the older scene graph. Wall and opening edits on traced drawings still go through it and are then

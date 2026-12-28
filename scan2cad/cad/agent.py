@@ -27,7 +27,7 @@ import numpy as np
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-from scan2cad.cad import ai, plan_edit
+from scan2cad.cad import ai, constrain, plan_edit
 from scan2cad.cad.convert import (Options, Params, Prepared, Result, add_dimensions, add_rooms, analyze_prepared,
                               build_datum_model, merge_words, prepare, r5, sync_from_datum, sync_from_scene)
 from scan2cad.cad.datum import DatumConstraint, DatumModel, FaceRef, Provenance, ZoneDivider, parse_length_mm
@@ -310,7 +310,7 @@ def checks(res: Result) -> dict:
         x0, y0, x1, y1 = unary_union([w.polygon() for w in ext]).bounds
         out["outline_mm"] = [round(x1 - x0), round(y1 - y0)]
     nums = sorted({v for w in res.words if (v := parse_mm(w.text)) and v >= 1000}
-                  | {v for c in (res.datum.constraints.values() if res.direct else ()) for v in c.values_mm if v >= 1000})
+                  | {v for c in (res.datum.constraints.values() if res.direct else ()) for v in c.values_mm if v >= 1000 and not c.construction})
     if nums:
         out["written_dimensions_mm"] = nums[-12:]
     if res.solve_report is not None:
@@ -339,7 +339,7 @@ def checks(res: Result) -> dict:
                       and abs(v) > 25 + 0.01 * max(res.datum.constraints[cid].values_mm, default=0)), reverse=True)
         out["problems"] += [f"dimension {cid} (only a check) is printed as {res.datum.constraints[cid].values_mm} mm but the plan "
                             f"is {v:+.0f} mm off: a wall is misplaced or the dimension was misread" for _, cid, v in off[:8]]
-        out["dimensions"] = {p: sum(c.priority == p for c in res.datum.constraints.values()) for p in ("hard", "soft", "reference")}
+        out["dimensions"] = {p: sum(c.priority == p and not c.construction for c in res.datum.constraints.values()) for p in ("hard", "soft", "reference")}
     if not plan.walls:
         out["problems"].append("no walls recognised")
     return out
@@ -681,7 +681,7 @@ Work like this:
    there but wrong is changed (modify_wall, move_wall), not removed and added: removing it takes its doors and dimensions along.
 4. Read the note of every edit. "NOT done" means that nothing changed. A wall that is held by dimensions does not go where you
    ask: if a printed dimension was misread, correct it with modify_constraint, or make it only a check with priority 'reference'.
-   If you see CONFLICTS, find the misread dimension and correct it, and leave no conflict behind.
+   When a note says that dimensions became only checks, they contradict the one you gave: find the misread one and correct it.
 5. Look again at what you changed, then finish. Never invent what is not drawn. When the picture does not settle it, leave
    the plan as it is and say so in the summary. If the plan is right, finish without edits.
 
@@ -949,12 +949,58 @@ def _fixture_bbox_px(scene: Scene, fx) -> list[int]:
     return [int(round(min(xs))), int(round(min(ys))), int(round(max(xs))), int(round(max(ys)))]
 
 
+def _edit_direct(res: Result, a: dict, by: str) -> str:
+    """One edit on a plan that is edited directly. It ends fully constrained again.
+
+    A dimension the user changes decides, and others follow. One the agent corrects was misread: the others stay what the
+    sheet says, and those that contradict it become checks, so that the agent sees them."""
+    dm, op, cid = res.datum, a.get("op"), a.get("id")
+    before = {k: x.pos_mm for k, x in dm.axes.items()}
+    decides = by == "user" and (op == "modify_constraint" and a.get("values_mm") or op == "add_constraint" and a.get("kind") == "distance")
+    known, saved = set(dm.constraints), deepcopy(dm.__dict__)
+    if decides and op == "modify_constraint":
+        value = parse_length_mm(a["values_mm"][0])
+        if cid not in dm.constraints or value is None:
+            return f"{op} NOT done: no such dimension or length"
+    else:
+        constrain.release(dm)
+        note = _apply_edit(res, {**a, "priority": "reference"} if decides else a, by)
+        if "NOT done" in note:
+            dm.__dict__.clear()
+            dm.__dict__.update(saved)
+            return note
+        new = [k for k in dm.constraints if k not in known]
+        if op == "add_constraint" and new:
+            cid = new[0]
+        dropped = constrain.constrain(dm, keep=cid)
+        if not decides:
+            sync_from_datum(res)
+            return note + (f"; now only checks, because they do not fit the other dimensions: {dropped}" if dropped else "")
+        value = float(a["mm"])
+    try:
+        note = constrain.set_dimension(dm, cid, value, a.get("fixed") or "start", by)
+    except plan_edit.EditError as e:
+        dm.__dict__.clear()
+        dm.__dict__.update(saved)
+        sync_from_datum(res)
+        return f"{op} NOT done: {e}"
+    sync_from_datum(res)
+    return note + plan_edit.axis_shifts(dm, before)
+
+
 def apply_edit(res: Result, a: dict, by: str = "agent") -> str:
     """Apply one semantic/parametric edit to `res.scene`, or to `res.datum` for plans edited directly, and
     synchronize `res.plan`."""
     op = a.get("op")
     if by == "agent" and (unknown := sorted(set(a) - EDIT_FIELDS)):  # ignored, a misspelt field looks like a done edit
         return f"{op} NOT done: there is no field {', '.join(unknown)}"
+    if res.direct and op != "explain_conflict":
+        return _edit_direct(res, a, by)
+    return _apply_edit(res, a, by)
+
+
+def _apply_edit(res: Result, a: dict, by: str) -> str:
+    op = a.get("op")
     if res.direct and op not in DATUM_EDIT_OPS:
         try:
             note = plan_edit.apply(res.datum, a, res.page.ink, by)
@@ -1414,9 +1460,11 @@ def list_items(res: Result, kind: str, region=None) -> str:
         if res.datum is not None and res.datum.constraints:
             sc = res.datum.solve_cache or solve_datum(res.datum)
             for cid, dc in res.datum.constraints.items():
+                if dc.construction:  # nothing on the sheet to compare it with
+                    continue
                 res_v = sc.constraint_residuals_mm.get(cid, sc.reference_residuals_mm.get(cid, 0.0))
                 stops_txt = " -> ".join(f"{s.target_id}.{s.face}" if s.kind == "wall_face" else s.target_id for s in dc.stops)
-                rows.append(f"{cid} [{dc.priority} {dc.kind}]: {stops_txt} = {dc.values_mm} mm (err {res_v:+.1f} mm)")
+                rows.append(f"{cid} [{'follows from the others' if dc.derived else dc.priority} {dc.kind}]: {stops_txt} = {dc.values_mm} mm (err {res_v:+.1f} mm)")
         scene = res.scene
         if scene is not None:
             from scan2cad.cad.scene import DistanceConstraint, RoomAreaConstraint

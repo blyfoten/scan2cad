@@ -50,6 +50,10 @@ def door(res):
     return next(o for o in res.plan.openings if o.kind == "door")
 
 
+def printed(res):
+    return [k for k, c in res.datum.constraints.items() if not c.construction]
+
+
 def size(res):
     x0, y0, x1, y1 = res.plan.bounds()
     return x1 - x0, y1 - y0
@@ -90,7 +94,7 @@ def test_a_removed_wall_can_be_drawn_again(res):
 
 def test_a_moved_wall_takes_its_neighbours_along_but_not_their_doors(res):
     left = min(res.plan.walls, key=lambda w: w.a[0] + w.b[0])
-    apply_edits(res, [{"op": "remove_constraints", "ids": list(res.datum.constraints)}])
+    apply_edits(res, [{"op": "remove_constraints", "ids": printed(res)}])
     before, was = places(res), size(res)
     apply_edits(res, [{"op": "move_wall", "id": left.id, "delta_mm": -400}])
     assert size(res)[0] - was[0] == pytest.approx(400, abs=1) and size(res)[1] == pytest.approx(was[1], abs=1)
@@ -147,7 +151,7 @@ def test_other_walls_stay_when_a_dimension_goes_with_its_wall(res):
     right = max(res.plan.walls, key=lambda w: w.a[0] + w.b[0])
     others = {w.id: (*w.a, *w.b) for w in res.plan.walls if w.id != right.id}
     note, = apply_edits(res, [{"op": "remove_walls", "ids": [right.id]}])
-    assert "measured to it" in note and len(res.datum.constraints) == 1
+    assert "measured to it" in note and len(printed(res)) == 1
     for w in res.plan.walls:
         assert (*w.a, *w.b) == pytest.approx(others[w.id], abs=0.2)
 
@@ -182,7 +186,7 @@ def test_wall_ends_thickness_and_pieces(res):
     ({"op": "add_opening", "kind": "door", **at(6000, 3450), "width_mm": 900}, "already there"),
     ({"op": "add_opening", "kind": "door", **at(6000, 7500), "width_mm": 900}, "into wall"),
     ({"op": "add_wall", **ends(6000, 400, 6000, 7600), "thickness_mm": 100}, "already there"),
-    ({"op": "add_constraint", "kind": "distance", "wall_a": "W0", "wall_b": "W0"}, "argument"),
+    ({"op": "add_constraint", "kind": "distance", "wall_a": "W0", "wall_b": "W0"}, "two different walls"),
     ({"op": "rename_room", **at(-500, -500), "name": "X"}, "no closed room"),
     ({"op": "move_wall"}, "argument"),
     ({"op": "remove_constraints", "ids": ["C99"]}, "no constraints"),
@@ -201,7 +205,7 @@ def test_checks_use_what_the_reading_knows(res):
     assert any("the drawing says" in p for p in checks(res)["problems"])
     apply_edits(res, [{"op": "add_constraint", "kind": "distance", "wall_a": min(res.plan.walls, key=lambda w: w.a[0] + w.b[0]).id,
                        "wall_b": max(res.plan.walls, key=lambda w: w.a[0] + w.b[0]).id, "face_a": "min", "face_b": "max", "mm": 9000}])
-    assert any("contradict" in p for p in checks(res)["problems"])
+    assert any("printed as [10000.0] mm" in p for p in checks(res)["problems"])
     assert wall.id in list_items(res, "walls")
 
 

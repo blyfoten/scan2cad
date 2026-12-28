@@ -686,6 +686,8 @@ def _add_constraint(dm: DatumModel, a: dict, by: str) -> str:
     if kind not in ("distance", "collinear", "flush"):
         raise EditError("kind must be distance, collinear, flush, room_area or scale")
     ids = [a["wall_a"], a["wall_b"]]
+    if ids[0] == ids[1]:
+        raise EditError("give two different walls; modify_wall sets a thickness")
     for wid in ids:
         if isinstance(_wall(dm, wid), FreeWall):
             raise EditError(f"wall {wid} is at an angle; dimensions can only be tied to level and plumb walls")
@@ -777,6 +779,8 @@ def apply(dm: DatumModel, a: dict, ink: np.ndarray | None = None, by: str = "age
             sc = solve_datum(dm)
         if len(sc.thickness_violations) > len(saved["solve_cache"].thickness_violations if saved["solve_cache"] else []):
             raise EditError(f"it does not fit the other dimensions: {sc.thickness_violations[-1]}")
+        if op == "move_wall" and sc.conflicts:
+            raise EditError(f"printed dimensions do not allow it: {sc.conflicts[0].message}")
         gone = back() if back else []
         if gone:
             note += f"; removed openings {gone}, whose wall no longer reaches them"

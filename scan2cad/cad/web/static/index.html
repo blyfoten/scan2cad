@@ -174,6 +174,8 @@ let calib = null;         // {p1, p2} while calibrating
 let imgOpacity = 0.55;
 let residualMode = false;
 let showAxes = false;
+let showMarks = false;  // the constraints layer
+let fixedSide = "start";
 let tool = "pan";         // "pan" | "wall" | "opening" | "fixture" | "dim" | "delete"
 let draft = null;         // in-progress interactive CAD click state
 let toolCfg = { thick: 95, exterior: false, openKind: "door", module: "ID-9M", fixKind: "wardrobe_row", fixCount: 4 };
@@ -262,6 +264,85 @@ function el(tag, attrs, parent) {
 }
 const pts = (ring) => ring.map(p => p.join(",")).join(" ");
 
+function dimensionsHtml(d) {
+  const role = (c) => c.derived ? ["follows", "Follows from the other dimensions. Change it and it decides instead."]
+    : c.priority === "reference" ? [`off by ${Math.round(c.residual_mm)}`, "Does not fit the other dimensions, so it is only a check."]
+    : ["decides", "The plan is built from this dimension."];
+  const row = (c) => `
+    <div class="segrow">
+      <span title="${esc(c.stops_label)}"><b>${esc(c.construction ? "" : c.id)}</b> <span class="muted">${esc(c.stops_label.slice(0, 26))}</span></span>
+      <span class="row" style="gap:4px">
+        <input type="text" class="dinput" style="width:62px" data-dcid="${esc(c.id)}" data-didx="0" value="${Math.round(c.values_mm[0])}" title="Press Enter to change it">
+        ${c.construction ? "" : `<span class="muted small" title="${esc(role(c)[1])}">${role(c)[0]}</span>
+        <button data-ddel="${esc(c.id)}" title="Remove this dimension" style="padding:1px 5px;font-size:11px">×</button>`}
+      </span>
+    </div>`;
+  const printed = d.constraints.filter(c => !c.construction), extra = d.constraints.filter(c => c.construction && c.kind === "distance");
+  return `
+    <section>
+      <h3>Dimensions</h3>
+      <div class="small">${d.remaining_dof || d.conflicts.length ? `<span class="badge">${d.remaining_dof} free, ${d.conflicts.length} in conflict</span>`
+        : `<span class="badge">Fully constrained</span>`}</div>
+      <div class="small muted" style="margin:6px 0">Change a dimension and press Enter: the plan follows. With the Constraints layer on you can also click one in the drawing.</div>
+      <label class="small">Stays in place
+        <select id="fixedside"><option value="start" ${fixedSide === "start" ? "selected" : ""}>left and bottom</option>
+        <option value="end" ${fixedSide === "end" ? "selected" : ""}>right and top</option></select></label>
+      <div style="margin-top:6px; max-height:240px; overflow-y:auto">${printed.map(row).join("") || `<div class="small muted">No printed dimensions were found.</div>`}</div>
+      ${extra.length ? `<details style="margin-top:8px"><summary>Construction dimensions, not on the drawing (${extra.length})</summary>
+        <div style="margin-top:6px">${extra.map(row).join("")}</div></details>` : ""}
+      <details style="margin-top:8px"><summary>Wall thicknesses (${d.thickness_classes.length})</summary>
+        <div style="margin-top:6px">${d.thickness_classes.map(t => `
+          <div class="segrow"><span>${t.role === "exterior" ? "Outer" : "Inner"} walls <span class="muted">${esc(t.id)}</span></span>
+            <span class="row" style="gap:4px"><input type="text" class="dinput" style="width:62px" data-dtcid="${esc(t.id)}" value="${Math.round(t.value_mm)}" title="Press Enter to change it"> <span class="muted">mm</span></span>
+          </div>`).join("")}</div></details>
+    </section>`;
+}
+
+const MARK_COLOR = { decides: "#15803d", derived: "#64748b", check: "#dc2626", construction: "#b45309" };
+const MARK_SIGN = { level: "—", plumb: "|", fixed: "⚓" };
+
+function drawMarks(g, sw) {
+  const px = 1 / view.k;
+  const label = (x, y, text, color, size = 11, turn = 0) => {
+    const t = el("text", { x, y, "text-anchor": "middle", "dominant-baseline": "middle", fill: color, stroke: "#fff", "stroke-width": 3 * px,
+                           "paint-order": "stroke", "font-size": size * px, "font-weight": 700, transform: turn ? `rotate(${turn} ${x} ${y})` : "" }, g);
+    t.textContent = text;
+    return t;
+  };
+  for (const m of job.datum.marks) {
+    const [x, y] = m.at;
+    if (m.kind === "distance") {
+      const c = MARK_COLOR[m.role], [u, v] = m.to, dash = m.role === "decides" ? {} : { "stroke-dasharray": `${5 * px},${3 * px}` };
+      el("line", { x1: x, y1: y, x2: u, y2: v, stroke: c, "stroke-width": sw * 0.8, ...dash }, g);
+      const up = Math.abs(x - u) < Math.abs(y - v);
+      const cx = (x + u) / 2, cy = (y + v) / 2;
+      const text = m.role === "derived" ? `(${Math.round(m.mm)})` : Math.round(m.mm);
+      label(up ? cx - 8 * px : cx, up ? cy : cy - 8 * px, text, c, 11, up ? -90 : 0);
+      for (const [a, b] of [m.at, m.to]) el("circle", { cx: a, cy: b, r: 2.2 * px, fill: c }, g);
+    } else if (m.kind === "in_line") {
+      el("line", { x1: x, y1: y, x2: m.to[0], y2: m.to[1], stroke: "#7c3aed", "stroke-width": sw * 0.7, "stroke-dasharray": `${2 * px},${4 * px}` }, g);
+    } else if (m.kind === "on_edge") {
+      el("rect", { x: x - 3 * px, y: y - 3 * px, width: 6 * px, height: 6 * px, fill: "#fff", stroke: "#7c3aed", "stroke-width": 1.2 * px }, g);
+    } else label(x, y, m.kind === "angle" ? `∠${m.deg}°` : MARK_SIGN[m.kind], "#7c3aed", 13);
+  }
+}
+
+function changeDimension(m) {
+  const v = prompt(`New length in mm (now ${Math.round(m.mm)}):`, Math.round(m.mm));
+  if (v && v.trim() && v.trim() !== String(Math.round(m.mm))) runDatumEdit({ op: "set_constraint_value", id: m.id, value: v.trim(), fixed: fixedSide });
+}
+
+// A dimension label in the constraints layer near p, if any.
+function markAt(p) {
+  let best = null, near = 14 / view.k;
+  for (const m of (showMarks && job.datum?.marks) || []) {
+    if (m.kind !== "distance") continue;
+    const d = Math.hypot((m.at[0] + m.to[0]) / 2 - p[0], (m.at[1] + m.to[1]) / 2 - p[1]);
+    if (d < near) { near = d; best = m; }
+  }
+  return best;
+}
+
 function draw() {
   const svg = $("svg");
   svg.innerHTML = "";
@@ -314,6 +395,7 @@ function draw() {
       }
     }
   }
+  if (showMarks && job.datum?.marks?.length) drawMarks(el("g", { "data-layer": "constraints" }, svg), sw);
   if (showAxes && job.datum?.axes?.length) {
     const g = el("g", { "data-layer": "datum_axes" }, svg);
     const colors = { pinned: "#0d9488", constrained: "#16a34a", image_anchored: "#d97706", conflict: "#dc2626" };
@@ -405,6 +487,13 @@ function renderSide() {
           <span><span class="nm">${esc(l.name)}</span> <span class="ds">${esc(LAYER_INFO[l.key] || "")}</span></span>
           <span class="muted small">${l.count}</span>
         </label>`).join("")}
+      ${j.datum?.direct ? `
+        <label class="layer" title="Level, plumb, in line, on edge, fixed, and all dimensions">
+          <input type="checkbox" id="marksmode" ${showMarks ? "checked" : ""}>
+          <span class="sw" style="background:#7c3aed"></span>
+          <span><span class="nm">Constraints</span> <span class="ds">Only shown here, not in the DXF or DWG</span></span>
+          <span class="muted small">${j.datum.marks.length}</span>
+        </label>` : ""}
       <div style="margin-top:10px" class="small muted">Original drawing opacity</div>
       <input type="range" id="opacity" min="0" max="1" step="0.05" value="${imgOpacity}">
       <label class="toggle small" style="margin-top:8px" title="Green = explained ink, Red = unexplained drawing ink, Blue = phantom model">
@@ -412,7 +501,7 @@ function renderSide() {
       ${j.datum ? `<label class="toggle small" style="margin-top:6px" title="Teal = pinned, Green = constrained, Amber = image-anchored, Red = conflict">
         <input type="checkbox" id="axesmode" ${showAxes ? "checked" : ""}> Show datum axes (DOF)</label>` : ""}
     </section>
-    ${j.datum ? `
+    ${j.datum?.direct ? dimensionsHtml(j.datum) : j.datum ? `
     <section>
       <h3>Parametric Datum &amp; Constraints</h3>
       <div class="row small">
@@ -541,6 +630,8 @@ function renderSide() {
     $("img").src = residualMode ? `/api/jobs/${job.id}/residual.png?t=${Date.now()}` : `/api/jobs/${job.id}/image.png`;
     $("img").style.opacity = residualMode ? 0.95 : imgOpacity;
   };
+  if ($("marksmode")) $("marksmode").onchange = (e) => { showMarks = e.target.checked; draw(); };
+  if ($("fixedside")) $("fixedside").onchange = (e) => { fixedSide = e.target.value; };
   if ($("axesmode")) {
     $("axesmode").onchange = (e) => { showAxes = e.target.checked; draw(); };
   }
@@ -548,7 +639,7 @@ function renderSide() {
     inp.onkeydown = (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        runDatumEdit({ op: "set_constraint_value", id: inp.dataset.dcid, index: +inp.dataset.didx, value: inp.value.trim() });
+        runDatumEdit({ op: "set_constraint_value", id: inp.dataset.dcid, index: +inp.dataset.didx, value: inp.value.trim(), fixed: fixedSide });
       }
     };
   });
@@ -772,7 +863,10 @@ async function runEdit(actions) {
     });
     if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
     draft = null;
-    show(await r.json(), false);
+    const out = await r.json();
+    show(out, false);
+    const refused = (out.edit_notes || []).filter(n => n.includes("NOT done"));
+    if (refused.length) alert(refused.join("\n"));
   } catch (err) { busy(false); alert(err.message); }
 }
 
@@ -818,6 +912,8 @@ viewer.addEventListener("pointerup", (e) => {
     draw(); renderSide();
     return;
   }
+  const mark = tool === "pan" && markAt(p);
+  if (mark) return changeDimension(mark);
   if (tool === "wall") {
     if (!draft?.p1) { draft = { p1: p, cur: p }; draw(); }
     else {
