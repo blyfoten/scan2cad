@@ -8,6 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pymupdf
+import pytest
 
 from scan2cad.cad.convert import Options, analyze
 from scan2cad.cad.preprocess import auto_orient, dewarp_sheet
@@ -15,13 +16,14 @@ from scan2cad.cad.raster import Word
 from scan2cad.cad.scale import from_scale_bar
 
 
-def _make_cad_vector_pdf() -> bytes:
+def _make_cad_vector_pdf(printed_width: int | None = None) -> bytes:
     """Create a realistic CAD-exported A3 vector PDF at 1:100 with:
     - double-line exterior walls (350 mm), including a 45-deg angled chamfer corner;
     - thin interior wall (95 mm) with a cubic Bezier door arc (910 mm);
     - an exterior window (1200 mm) with parallel glass strokes;
     - dashed furniture rectangles (must NOT become walls);
-    - room names and 'SKALA 1:100'.
+    - room names and 'SKALA 1:100';
+    - with printed_width, a dimension line over the whole 10 000 mm width that says printed_width.
     """
     # A3 landscape: 420 x 297 mm = 1190.55 x 841.89 pt
     doc = pymupdf.open()
@@ -83,6 +85,14 @@ def _make_cad_vector_pdf() -> bytes:
     sh.finish(color=(0, 0, 0), width=0.3, dashes="[3 3] 0")
     sh.commit()
 
+    if printed_width is not None:
+        sh.draw_line(P(0, -900), P(10000, -900))
+        for x in (0, 10000):
+            sh.draw_line(P(x, -1100), P(x, -700))
+        sh.finish(color=(0, 0, 0), width=0.25)
+        sh.commit()
+        page.insert_text(P(4700, -1000), str(printed_width), fontsize=8)
+
     # Room names and scale note
     page.insert_text(P(2000, 3000), "SOVRUM", fontsize=8)
     page.insert_text(P(6800, 3500), "ALLRUM", fontsize=8)
@@ -129,6 +139,18 @@ def test_direct_vector_pdf_extracts_angled_walls_bezier_door_and_window():
     # Verify both rooms were closed and named!
     names = {r.name for r in res.plan.rooms}
     assert "SOVRUM" in names and "ALLRUM" in names
+
+
+def test_traced_plan_is_drawn_with_the_printed_dimension():
+    """The label, the walls and the DXF say 10 003 as printed, not the 10 000 the lines measure."""
+    opts = Options(use_ai=False)
+    plain = analyze(_make_cad_vector_pdf(), "plan.pdf", opts)
+    res = analyze(_make_cad_vector_pdf(printed_width=10003), "plan.pdf", opts)
+    assert [c.values_mm for c in res.datum.constraints.values() if c.priority == "hard"] == [[10003.0]]
+    widths = [abs(d.points[-1][0] - d.points[0][0]) for d in res.plan.dims]
+    assert max(widths) == pytest.approx(10003.0, abs=0.2)
+    assert sorted(r.name for r in res.plan.rooms) == sorted(r.name for r in plain.plan.rooms)
+    assert len(res.plan.openings) == len(plain.plan.openings)
 
 
 def test_printed_wall_thickness_overrides_coarse_standard():

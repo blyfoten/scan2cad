@@ -685,12 +685,23 @@ def carry_over(old: DatumModel, new: DatumModel) -> list[str]:
     return lost
 
 
+def _follow_dimensions(res: Result) -> None:
+    """Draw and export a traced plan where its printed dimensions put it, not a few mm off as traced.
+
+    Without printed dimensions that hold there is nothing to follow, and the traced plan stays as it is.
+    """
+    if any(c.priority == "hard" for c in res.datum.constraints.values()):
+        sync_from_datum(res)
+
+
 def sync_from_datum(res: Result) -> None:
     """Re-solve `res.datum` via the lexicographic linear solver and recompile `res.plan` + `res.scene`."""
     if res.datum is None:
         return
     solve_datum(res.datum)
-    res.plan = res.datum.compile_to_plan()
+    # Until walls are edited, the traced outline closes rooms whose walls have gaps.
+    fp = footprint_mm(res) if res.scene is not None and not res.scene.edited else None
+    res.plan = res.datum.compile_to_plan(fallback_footprint=fp)
     res.scale = Scale(
         res.datum.transform.sx, res.datum.transform.sy,
         res.scale.source, res.scale.confidence,
@@ -821,6 +832,7 @@ def analyze_prepared(prep: Prepared, opts: Options) -> Result:
             scene.texts = list(res.plan.texts)
             sync_from_scene(res, run_solver=True)
             build_datum_model(res, extract_chains=True)
+            _follow_dimensions(res)
             return res
 
     wr = keep_walls(extract_walls(rink, rgray, words, pen, max_wall_px, erase(rclean, pen), door_px, room_points, p.cues))
@@ -906,6 +918,7 @@ def analyze_prepared(prep: Prepared, opts: Options) -> Result:
         res.scene = Scene.from_result(res)
         sync_from_scene(res, run_solver=True)
         build_datum_model(res, extract_chains=True)
+        _follow_dimensions(res)
     if not res.plan.walls:
         warnings.append("No walls were recognised.")
     return res
