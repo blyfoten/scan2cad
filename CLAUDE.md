@@ -120,6 +120,13 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
   `construction` and of the kinds in `KINDS`, which the linear solver ignores: `parts(dm).place(values)` puts them in place after
   the axes are solved, in an order where each depends only on what came before. Room names, fixtures and dividers have no
   constraint; `_hold()` keeps them at their distance to the nearest wall.
+- `model3d.py` turns a `Plan` into triangles per material for the web app's 3D view: walls with real openings, doors, windows,
+  floors and fixtures, but no roof, since a floor plan shows none. Heights are not in the plan or in `.d2c.json`; the usual ones and the
+  words that decide a room's floor are in `standards/model3d.yaml`.
+- `web/static/view3d.js` path traces that model with WebGPU, in the browser, so the server needs no graphics card. Call the
+  tracer's `renderSample()` every frame, also while it compiles, or it never gets ready. Its libraries are a committed bundle, see
+  `web/vendor/README.md`. To see it in headless Chrome, start it with
+  `--enable-unsafe-webgpu --enable-features=Vulkan --use-angle=vulkan`; the tests cover the model, not the picture.
 - `agent.py` lets a model correct either kind. `Session.for_plan(res)` gives it a copy of a direct plan, with its own
   prompt and tools (`PLAN_SYSTEM`, `PLAN_EDITS`, `PLAN_TOOLS`). A saved plan opened without its picture can't be corrected.
 - `scene.py` and `solver.py` are the older scene graph. Wall and opening edits on traced drawings still go through it and are then

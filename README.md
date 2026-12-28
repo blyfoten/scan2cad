@@ -36,6 +36,11 @@ and correct it; Undo takes back the whole run. Layers are named `A-VAGG-YTTER`, 
 DWG files are in AutoCAD 2000 format and hold the same as the DXF. If you edit a dimension in a DWG, the CAD program
 redraws it in the Standard dimension style with 2.5 mm text; set that style's overall scale (DIMSCALE) to 100 first.
 
+"3D view" shows the plan as a house without a roof, with sunlight, soft shadows and light that bounces between the rooms. Drag
+to look around, scroll to zoom, and change the heights of walls, doors and windows, which a floor plan does not tell.
+Your browser's graphics card does the work through WebGPU: a clean picture within a minute on a laptop, a finer one after some minutes. Without
+WebGPU you get a simpler picture.
+
 ## Test
 
 ```bash

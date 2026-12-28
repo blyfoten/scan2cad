@@ -1,0 +1,13 @@
+# What a floor plan does not say but a 3D view needs. Heights in mm; the user can change them in the 3D view.
+# Starting values, not checked against any building code.
+heights:
+  se: {wall: 2400, door: 2100, sill: 900, window: 2100}
+  generic: {wall: 2500, door: 2100, sill: 900, window: 2100}
+  imperial: {wall: 2438, door: 2032, sill: 914, window: 2032}  # 8', 6'8", 3', 6'8"
+
+fixtures: {counter: 900, appliance_row: 850, wardrobe_row: 2100, sanitary: 420}
+
+# A room gets this floor when a word in its name starts or ends with one of these; all other rooms get wood.
+floors:
+  tile: [bad, dusch, wc, toa, toalett, tvätt, bastu, groventré, bath, bathroom, shower, toilet, laundry, utility, sauna, wash, cloakroom, ensuite]
+  concrete: [garage, carport, pannrum, teknikrum, boiler, plant]

@@ -12,7 +12,7 @@ import tempfile
 import threading
 import uuid
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -21,6 +21,7 @@ import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
@@ -38,10 +39,11 @@ from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter
                           sliding_door_symbol, window_symbol)
 from scan2cad.cad.feedback import FeedbackLog, latest_feedback
 from scan2cad.cad.layers import DEFAULT_LAYERS, Category
+from scan2cad.cad.model3d import Heights, build_model, default_heights
 from scan2cad.cad.plan_edit import EditError
 from scan2cad.cad.residual import compute_residual
 from scan2cad.cad.plan import wall_solids
-from scan2cad.cad.scene import Scene
+from scan2cad.cad.scene import Fixture, Scene
 from scan2cad.reading import models as readers
 from scan2cad.reading.pipeline import read_sheet
 from scan2cad.reading.sheet import page_count
@@ -51,6 +53,7 @@ STATIC = Path(__file__).parent / "static"
 MAX_JOBS = 20
 
 app = FastAPI(title="scan2cad")
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
 @dataclass
@@ -771,6 +774,26 @@ def datum_json(jid: str):
     name = Path(job.filename).stem + ".d2c.json"
     return StreamingResponse(io.BytesIO(data), media_type="application/json",
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.get("/api/jobs/{jid}/model3d")
+def model3d(jid: str, wall: str = "", door: str = "", sill: str = "", window: str = ""):
+    """The plan as triangles for the 3D view. A height that is left out gets the usual value of the plan's profile."""
+    res = _job(jid).result
+    dm = res.datum
+    usual = default_heights(dm.profile if dm is not None else "generic")
+    given = {}
+    for name, text in {"wall": wall, "door": door, "sill": sill, "window": window}.items():
+        if text.strip():
+            given[name] = 0.0 if text.strip() == "0" else parse_length_mm(text)
+            if given[name] is None:
+                raise HTTPException(400, f"Could not read the height '{text}'.")
+    heights = replace(usual, **given)
+    if heights.problem():
+        raise HTTPException(400, f"{heights.problem()}.")
+    fixtures = [Fixture(f.id, f.kind, f.pos_mm, f.angle_deg, f.length_mm, f.depth_mm, 1 if f.side == "left" else -1, f.count)
+                for f in dm.fixtures.values()] if dm is not None else []
+    return {**build_model(res.plan, heights, fixtures), "usual": asdict(usual)}
 
 
 def main() -> None:

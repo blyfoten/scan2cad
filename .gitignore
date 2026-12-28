@@ -18,6 +18,9 @@ env/
 .coverage
 htmlcov/
 
+# --- Node, only to rebuild the 3D libraries ---
+node_modules/
+
 # --- Editors / OS ---
 .vscode/
 .idea/

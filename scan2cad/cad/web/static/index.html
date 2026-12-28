@@ -52,7 +52,18 @@
              animation: spin 0.9s linear infinite; margin: 0 auto 12px; }
   @keyframes spin { to { transform: rotate(360deg); } }
   #zoombar { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 6px; }
+  #toggle3d { position: absolute; right: 12px; top: 12px; }
   #zoombar button { padding: 4px 10px; }
+  #view3d { position: absolute; inset: 0; background: var(--canvas); cursor: grab; touch-action: none; }
+  #view3d canvas { position: absolute; inset: 0; display: block; }
+  #panel3d { position: absolute; left: 12px; top: 12px; width: 230px; cursor: default; font-size: 13px; padding: 10px 12px;
+             background: color-mix(in srgb, var(--panel) 94%, transparent); border: 1px solid var(--line); border-radius: 10px;
+             box-shadow: 0 2px 10px rgba(0,0,0,.08); }
+  #panel3d summary { font-size: 13px; color: var(--ink); font-weight: 600; }
+  #panel3d label.h3d { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; }
+  #panel3d label.h3d input { text-align: right; }
+  #status3d { position: absolute; left: 12px; bottom: 12px; max-width: calc(100% - 24px); padding: 4px 10px; border-radius: 8px; font-size: 12.5px;
+              background: color-mix(in srgb, var(--panel) 90%, transparent); pointer-events: none; }
   #editbar { position: absolute; left: 12px; top: 12px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
              background: color-mix(in srgb, var(--panel) 94%, transparent); border: 1px solid var(--line);
              border-radius: 10px; padding: 6px 8px; box-shadow: 0 2px 10px rgba(0,0,0,.08); max-width: calc(100% - 24px); }
@@ -151,6 +162,26 @@
       <span id="toolopts" class="row small"></span>
       <button id="undobtn" disabled title="Undo last edit (Ctrl+Z)">Undo</button>
     </div>
+    <div id="view3d" class="hidden">
+      <details id="panel3d" open>
+        <summary>3D view</summary>
+        <div class="small muted" style="margin:6px 0">The drawing doesn't say how high things are, so these are usual heights. Press Enter to change one.</div>
+        <label class="h3d">Walls <span><input class="dinput" data-h3d="wall"> <span class="muted">mm</span></span></label>
+        <label class="h3d">Doors <span><input class="dinput" data-h3d="door"> <span class="muted">mm</span></span></label>
+        <label class="h3d">Windows from <span><input class="dinput" data-h3d="sill"> <span class="muted">mm</span></span></label>
+        <label class="h3d">Windows up to <span><input class="dinput" data-h3d="window"> <span class="muted">mm</span></span></label>
+        <div id="err3d" class="note err small hidden"></div>
+        <label class="small muted">Sun direction <input type="range" id="sunaz" min="0" max="360" step="5"></label>
+        <label class="small muted">Sun height <input type="range" id="sunel" min="10" max="80" step="2"></label>
+        <div class="row" style="margin-top:8px">
+          <button id="corner3d" title="See the whole house at an angle">Corner</button>
+          <button id="top3d" title="Look straight down">Top</button>
+          <button id="save3d" title="Save the picture as it is now">Save picture</button>
+        </div>
+      </details>
+      <div id="status3d"></div>
+    </div>
+    <button id="toggle3d" class="hidden">3D view</button>
     <div id="zoombar" class="hidden"><button id="zin">+</button><button id="zout">−</button><button id="zfit">Fit</button></div>
   </div>
   <aside id="side">
@@ -229,8 +260,11 @@ function busy(on, text) {
 function show(data, fresh) {
   job = data;
   $("empty").classList.add("hidden");
-  $("zoombar").classList.remove("hidden");
-  $("editbar").classList.remove("hidden");
+  $("toggle3d").classList.toggle("hidden", !data.walls_meta.length);
+  if (!data.walls_meta.length && on3d) close3d();
+  $("zoombar").classList.toggle("hidden", on3d);
+  $("editbar").classList.toggle("hidden", on3d);
+  if (on3d) load3d(!fresh);
   $("undobtn").disabled = !data.can_undo;
   renderToolOpts();
   $("planpick").classList.toggle("hidden", !(data.plans?.length > 1));
@@ -792,7 +826,7 @@ function zoomAt(f, cx, cy) {
   apply(); draw();
 }
 viewer.addEventListener("wheel", (e) => {
-  if (!job) return;
+  if (!job || on3d) return;
   e.preventDefault();
   const r = viewer.getBoundingClientRect();
   zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
@@ -900,7 +934,7 @@ async function runDatumEdit(payload) {
 
 let drag = null;
 viewer.addEventListener("pointerdown", (e) => {
-  if (!job || e.target.closest("#zoombar") || e.target.closest("#editbar")) return;
+  if (!job || on3d || e.target.closest("#zoombar, #editbar, #toggle3d")) return;
   drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false };
   viewer.setPointerCapture(e.pointerId);
 });
@@ -956,6 +990,91 @@ viewer.addEventListener("pointerup", (e) => {
     }
   }
 });
+
+// ---------- 3D view ----------
+let on3d = false, view3d = null, starting3d = null, asked3d = 0;
+const heights3d = JSON.parse(localStorage.getItem("heights3d") || "{}");  // only those the user changed
+
+function status3d(text, done) {
+  $("status3d").textContent = text;
+  $("view3d").dataset.done = done ? "yes" : "";
+}
+
+function error3d(text) {
+  $("err3d").textContent = text || "";
+  $("err3d").classList.toggle("hidden", !text);
+}
+
+async function open3d() {
+  on3d = true;
+  $("view3d").classList.remove("hidden");
+  $("zoombar").classList.add("hidden");
+  $("editbar").classList.add("hidden");
+  $("toggle3d").textContent = "Back to drawing";
+  await load3d(false);
+}
+
+function close3d() {
+  on3d = false;
+  asked3d++;
+  view3d?.stop();
+  view3d = starting3d = null;
+  $("view3d").classList.add("hidden");
+  $("zoombar").classList.remove("hidden");
+  $("editbar").classList.remove("hidden");
+  $("toggle3d").textContent = "3D view";
+}
+
+async function start3d() {
+  status3d("Loading the 3D view…");
+  const { View3D } = await import("/static/view3d.js");
+  const v = new View3D($("view3d"), status3d);
+  await v.start();
+  $("sunaz").value = v.sun.azimuth;
+  $("sunel").value = v.sun.height;
+  return v;
+}
+
+// Fetch the model of the plan as it is now and show it. keep: leave the camera where it is.
+async function load3d(keep) {
+  const mine = ++asked3d;
+  try {
+    const r = await fetch(`/api/jobs/${job.id}/model3d?${new URLSearchParams(heights3d)}`);
+    const model = await r.json();
+    if (mine !== asked3d) return true;
+    if (!r.ok) { error3d(model.detail || r.statusText); return false; }
+    error3d("");
+    document.querySelectorAll("[data-h3d]").forEach(i => { i.value = Math.round(model.heights[i.dataset.h3d]); i.title = `Usually ${Math.round(model.usual[i.dataset.h3d])} mm`; });
+    const v = await (starting3d ??= start3d());
+    if (mine !== asked3d) { if (!on3d) v.stop(); return true; }
+    view3d = v;
+    await v.setModel(model, keep && v.size);
+    return true;
+  } catch (err) {
+    if (mine === asked3d) { starting3d = null; status3d("The 3D view could not start: " + err.message, true); }
+    return false;
+  }
+}
+
+$("toggle3d").onclick = () => on3d ? close3d() : open3d();
+document.querySelectorAll("[data-h3d]").forEach(i => i.onchange = async () => {
+  const key = i.dataset.h3d, before = heights3d[key];
+  if (i.value.trim()) heights3d[key] = i.value.trim(); else delete heights3d[key];  // empty: back to the usual height
+  if (await load3d(true)) localStorage.setItem("heights3d", JSON.stringify(heights3d));
+  else if (before === undefined) delete heights3d[key];
+  else heights3d[key] = before;
+});
+$("sunaz").oninput = $("sunel").oninput = () => view3d?.setSun(+$("sunaz").value, +$("sunel").value);
+$("corner3d").onclick = () => view3d?.look("corner");
+$("top3d").onclick = () => view3d?.look("top");
+$("save3d").onclick = async () => {
+  if (!view3d) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await view3d.picture());
+  a.download = job.filename.replace(/(\.d2c)?\.[^.]+$/, "") + "-3d.png";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+};
 
 fetch("/api/status").then(r => r.json()).then(s => {
   server = s;
