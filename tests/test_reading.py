@@ -228,6 +228,26 @@ def test_a_sideways_photo_is_flattened_and_squared_up():
     assert ink(level) > 0.8 * ink(draw()) > 1.3 * ink(tilted)
 
 
+def test_benchmark_records_a_failing_converter_and_goes_on(tmp_path):
+    import hashlib
+    import sys
+
+    from realbench import run
+
+    (tmp_path / "a.png").write_bytes(b"x")
+    sheet = {"file": "a.png", "page": 1, "note": "", "reference": "villa", "kinds": ["floor_plan"],
+             "sha256": hashlib.sha256(b"x").hexdigest()}
+
+    def convert(code):
+        command = f"{sys.executable} -c \"import sys; open(sys.argv[1], 'w').write('not a dxf'); sys.exit({code})\" {{output}}"
+        return lambda p, n, o, _: run.run_command(command, p, n, o, None)
+
+    for code, message in ((0, "a-p1.dxf"), (3, "exit 3")):
+        run.run_all("bad", convert(code), [sheet, sheet], tmp_path, tmp_path / "out")
+        rows = json.loads((tmp_path / "out" / "results.json").read_text())["sheets"]
+        assert len(rows) == 2 and all(message in r["error"] and r["score"]["f1"] == 0 for r in rows)
+
+
 def test_gemini_positions_are_converted_to_pixels():
     m = models.Gemini("x")
     assert m.to_pixels({"p": {"x": 500, "y": 1000}, "n": [3]}, 2000, 800) == {"p": {"x": 1000, "y": 800}, "n": [3]}
