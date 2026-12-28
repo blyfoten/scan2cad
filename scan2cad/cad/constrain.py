@@ -9,6 +9,8 @@ each. constrain() picks one constraint for each such number, no more and no fewe
    they show the result and decide nothing;
 3. construction dimensions, which are not printed, between walls that face each other.
 
+Doors, windows, angled walls and loose wall ends hang on those walls; constrain_parts.py has their constraints.
+
 release() takes this away again for edits to the walls themselves. set_dimension() lets a changed dimension decide.
 """
 
@@ -19,9 +21,10 @@ from copy import deepcopy
 
 import numpy as np
 
+from scan2cad.cad.constrain_parts import KINDS, parts
 from scan2cad.cad.datum import DatumConstraint, DatumModel, FaceRef, Provenance, Pt
 from scan2cad.cad.datum_solver import _build_var_map, _constraint_rows, explain_conflicts, solve_datum
-from scan2cad.cad.plan_edit import EditError, _evidence, _line, _overhang, _spans
+from scan2cad.cad.plan_edit import EditError, _evidence, _in_the_way, _line, _overhang, _spans
 
 FREE = 1e-6  # a row that adds less than this to the others follows from them
 AGREE_MM = 0.5
@@ -174,6 +177,7 @@ def constrain(dm: DatumModel, keep: str | None = None) -> list[str]:
             if basis.add(_row(dm, c)):
                 dm.constraints[c.id] = c
     solve_datum(dm)
+    dm.constraints.update((c.id, c) for c in parts(dm).constraints)
     return dropped
 
 
@@ -181,7 +185,7 @@ def constrain(dm: DatumModel, keep: str | None = None) -> list[str]:
 
 
 def _hold(dm: DatumModel) -> Callable[[], None]:
-    """Remember how far openings, dividers, fixtures and names are from the nearest wall. Calling the result, after walls
+    """Remember how far dividers, fixtures and names are from the nearest wall. Calling the result, after walls
     have moved, puts them at the same distance."""
     spans = {o: [(w.id, f, dm.wall_face_mm(w.id, f), lo - t, hi + t) for w, _, t, lo, hi in _spans(dm, o) for f in ("neg", "pos")]
              for o in "vh"}
@@ -204,23 +208,7 @@ def _hold(dm: DatumModel) -> Callable[[], None]:
             to = point(getattr(owner, name))
             todo.append(lambda: setattr(owner, name, to()))
 
-    def follow_free_end(w, end) -> None:
-        host = dm.axes[w.axis_id]
-        move = tie("h" if host.orientation == "v" else "v", end.free_mm, dm.wall_face_mm(w.id))
-        was = end.free_mm
-        todo.append(lambda: setattr(end, "free_mm", was + move()))
-
-    def follow_along(o) -> None:
-        a, u, _ = _line(dm, o.wall_id)
-        to = point(tuple(a + u * o.offset_mm))
-
-        def put() -> None:
-            a, u, _ = _line(dm, o.wall_id)
-            o.offset_mm, o.anchor_mode = float(np.dot(np.array(to()) - a, u)), "offset"
-        later.append(put)
-
-    later: list[Callable[[], None]] = []  # needs the wall's new ends
-    for d in [*dm.dividers.values(), *dm.free_walls.values()]:
+    for d in dm.dividers.values():
         follow(d, "a_mm"), follow(d, "b_mm")
     for f in dm.fixtures.values():
         follow(f, "pos_mm")
@@ -228,13 +216,6 @@ def _hold(dm: DatumModel) -> Callable[[], None]:
         follow(r, "label_mm")
     for t in dm.texts:
         follow(t, "pos")
-    for w in dm.walls.values():
-        for end in (w.start, w.end):
-            if end.axis_id is None and end.free_mm is not None and dm.axes[w.axis_id].orientation in "vh":
-                follow_free_end(w, end)
-    for o in dm.openings.values():
-        if o.wall_id in dm.walls:
-            follow_along(o)
     lines = [(i, point(tuple(np.mean(line, axis=0))), np.mean(line, axis=0)) for i, line in enumerate(dm.lines) if line]
 
     def back() -> None:
@@ -243,8 +224,6 @@ def _hold(dm: DatumModel) -> Callable[[], None]:
         for i, to, was in lines:
             d = np.array(to()) - was
             dm.lines[i] = [(float(x + d[0]), float(y + d[1])) for x, y in dm.lines[i]]
-        for act in later:
-            act()
 
     return back
 
@@ -282,49 +261,78 @@ def _gives_way(dm: DatumModel, c: DatumConstraint, fixed: str) -> DatumConstrain
     return max(part, key=lambda k: (k.construction, far * sum(_at(dm, s) for s in k.stops)))
 
 
+def _fits(dm: DatumModel) -> dict[str, tuple[float, float, set[str]]]:
+    """For each opening: how far it sticks out of its wall, how much of it is in a crossing wall, and which openings it overlaps."""
+    out = {}
+    for o in dm.openings.values():
+        over = {p.id for p in dm.openings.values() if p.id != o.id and p.wall_id == o.wall_id
+                and abs(p.offset_mm - o.offset_mm) < (p.width_mm + o.width_mm) / 2 - 1}
+        out[o.id] = _overhang(dm, o, o.wall_id, o.offset_mm), _in_the_way(dm, o)[0], over
+    return out
+
+
+def _decide(dm: DatumModel, c: DatumConstraint, value: float, fixed: str, by: str) -> None:
+    """Move the axes so that dimension `c` gets its new value."""
+    if c.priority != "hard":
+        row = _row(dm, c)
+        if row is None:
+            raise EditError(f"{c.id} measures a wall that is gone")
+        c.values_mm = [_at(dm, c.stops[1]) - _at(dm, c.stops[0])]
+        gave = _gives_way(dm, c, fixed)
+        if gave.construction:
+            del dm.constraints[gave.id]
+        else:
+            gave.priority, gave.derived = "reference", True
+    if c.kind == "distance":
+        mine = [x for x in dm.axes.values() if x.orientation == c.orientation]
+        for x in mine:
+            x.pinned = False
+        (min if fixed == "start" else max)(mine, key=lambda x: x.pos_mm).pinned = True
+    c.values_mm, c.priority, c.derived, c.provenance = [float(value)], "hard", False, Provenance(by)
+    solved = solve_datum(dm)
+    if solved.conflicts or solved.thickness_violations:
+        raise EditError("the other dimensions leave no room for that")
+
+
 def set_dimension(dm: DatumModel, cid: str, value: float, fixed: str = "start", by: str = "user") -> str:
     """Give one dimension a new length and let the plan follow. `fixed` is the side of the building that stays where it
     is: "start" is left or bottom, "end" right or top. When the dimension is derived, the part of it farthest from that
     side takes up the change. Changes nothing if the plan can't follow."""
     c = dm.constraints[cid]
-    if c.kind not in ("distance", "thickness"):
+    if c.kind not in KINDS | {"distance", "thickness"}:
         raise EditError(f"{cid} has no length to change")
-    if value <= 0:
+    if value < 0 or value == 0 and c.kind not in ("opening_at", "wall_at"):
         raise EditError("a length must be positive")
+    if c.kind == "angle" and not 0 < value < 90:
+        raise EditError("give the angle to level, between 0 and 90 degrees")
     saved, old = deepcopy(dm.__dict__), c.values_mm[0]
     try:
-        order, back, gave = _order(dm), _hold(dm), None
-        out = {o.id: _overhang(dm, o, o.wall_id, o.offset_mm) for o in dm.openings.values()}
-        if c.priority != "hard":
-            row = _row(dm, c)
-            if row is None:
-                raise EditError(f"{cid} measures a wall that is gone")
-            c.values_mm = [_at(dm, c.stops[1]) - _at(dm, c.stops[0])]
-            gave = _gives_way(dm, c, fixed)
-            if gave.construction:
-                del dm.constraints[gave.id]
-            else:
-                gave.priority, gave.derived = "reference", True
-        if c.kind == "distance":
-            mine = [x for x in dm.axes.values() if x.orientation == c.orientation]
-            for x in mine:
-                x.pinned = False
-            (min if fixed == "start" else max)(mine, key=lambda x: x.pos_mm).pinned = True
-        c.values_mm, c.priority, c.derived, c.provenance = [float(value)], "hard", False, Provenance(by)
-        solved = solve_datum(dm)
-        if solved.conflicts or solved.thickness_violations:
-            raise EditError("the other dimensions leave no room for that")
+        order, back, hung = _order(dm), _hold(dm), parts(dm)
+        values, fits = hung.values(), _fits(dm)
+        if c.kind in KINDS:
+            values[cid] = float(value)
+        else:
+            _decide(dm, c, value, fixed, by)
         back()
+        try:
+            hung.place(values)
+        except ValueError as e:
+            raise EditError(str(e)) from e
         now = _order(dm)
         crossed = [k for k, first in order.items() if now.get(k, first) != first]
         if crossed:
             raise EditError(f"wall {crossed[0][0]} would end up on the other side of wall {crossed[0][1]}")
-        for wid in dm.walls:
+        for wid in [*dm.walls, *dm.free_walls]:
             if _line(dm, wid)[2] < 1:
                 raise EditError(f"wall {wid} would disappear")
-        for o in dm.openings.values():
-            if o.wall_id and _overhang(dm, o, o.wall_id, o.offset_mm) > out[o.id] + 5:
-                raise EditError(f"{o.kind} {o.id} would no longer fit in its wall")
+        for oid, (past, inside, over) in _fits(dm).items():
+            name = f"{dm.openings[oid].kind} {oid}"
+            if past > fits[oid][0] + 5:
+                raise EditError(f"{name} would no longer fit in its wall")
+            if inside > fits[oid][1] + 5:
+                raise EditError(f"{name} would run into a crossing wall")
+            if over - fits[oid][2]:
+                raise EditError(f"{name} would overlap {min(over - fits[oid][2])}")
         for x in dm.axes.values():
             _evidence(dm, x)
         for t in dm.thickness_classes.values():
@@ -337,7 +345,9 @@ def set_dimension(dm: DatumModel, cid: str, value: float, fixed: str = "start", 
                     followed.append(f"{k.id} {k.values_mm[0]:.0f} -> {new:.0f}")
                 k.values_mm = [new]
         solve_datum(dm)
-        return f"{cid}: {old:.0f} -> {value:.0f} mm" + (f"; these dimensions followed: {', '.join(followed)}" if followed else "")
+        now_hung = parts(dm).constraints
+        dm.constraints = {k: v for k, v in dm.constraints.items() if v.kind not in KINDS} | {k.id: k for k in now_hung}
+        return f"{cid}: {old:.0f} -> {value:.0f} {'degrees' if c.kind == 'angle' else 'mm'}" + (f"; these dimensions followed: {', '.join(followed)}" if followed else "")
     except BaseException:
         dm.__dict__.clear()
         dm.__dict__.update(saved)
@@ -383,8 +393,4 @@ def marks(dm: DatumModel) -> list[dict]:
                 a, b = (at(place, _at(dm, s)) for s in c.stops)
                 role = "construction" if c.construction else "derived" if c.derived else "check" if c.priority == "reference" else "decides"
                 out.append({"kind": "distance", "at": a, "to": b, "id": c.id, "role": role, "mm": round(c.values_mm[0], 1)})
-    for w in dm.free_walls.values():
-        (x0, y0), (x1, y1) = w.a_mm, w.b_mm
-        out.append({"kind": "angle", "at": ((x0 + x1) / 2, (y0 + y1) / 2), "id": w.id,
-                    "deg": round(float(np.degrees(np.arctan2(y1 - y0, x1 - x0))) % 180, 1)})
-    return out
+    return out + parts(dm).marks

@@ -72,7 +72,9 @@ def test_an_edit_leaves_everything_else_alone(res):
     window = next(o for o in res.plan.openings if o.kind == "window")
     note, = apply_edits(res, [{"op": "modify_opening", "id": window.id, "width_mm": 1500}])
     assert "1500 mm" in note
-    assert {w.id: w for w in res.plan.walls} == walls and res.datum.constraints == dims
+    assert {w.id: w for w in res.plan.walls} == walls
+    own = {f"K_{window.id}_at", f"K_{window.id}_width"}
+    assert {k: c for k, c in res.datum.constraints.items() if k not in own} == {k: c for k, c in dims.items() if k not in own}
     assert next(o for o in res.plan.openings if o.id == window.id).width == 1500
 
 

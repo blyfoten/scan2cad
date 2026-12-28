@@ -8,6 +8,7 @@ import pytest
 
 from scan2cad.cad.agent import apply_edits, list_items
 from scan2cad.cad.constrain import _at, constrain, release, set_dimension
+from scan2cad.cad.constrain_parts import KINDS
 from scan2cad.cad.datum import DatumModel
 from scan2cad.cad.plan_edit import EditError
 from scan2cad.reading.to_cad import to_result
@@ -32,7 +33,7 @@ def printed(dm, mm):
 def exactly_constrained(dm):
     s = dm.solve_cache
     return (s.remaining_dof, s.conflicts) == (0, []) and s.rank_hard == s.total_vars == (
-        sum(c.priority == "hard" for c in dm.constraints.values()) + sum(x.pinned for x in dm.axes.values()))
+        sum(c.priority == "hard" and c.kind not in KINDS for c in dm.constraints.values()) + sum(x.pinned for x in dm.axes.values()))
 
 
 def test_a_reading_has_exactly_the_constraints_it_needs(res):

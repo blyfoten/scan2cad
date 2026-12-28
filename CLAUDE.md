@@ -112,8 +112,12 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
   dimensions decide (`hard`) or follow (`derived`, always equal to the plan); what is missing is filled with `construction`
   dimensions named `K_…`. Every edit goes `release()`, edit, `constrain()`. When the user changes a dimension,
   `set_dimension()` makes it decide and lets another follow. When the agent corrects one, the others keep what the sheet
-  says and those that disagree become checks. Doors, names and free ends keep their distance to the nearest wall by rule;
-  that is not stored as a constraint.
+  says and those that disagree become checks.
+- `constrain_parts.py` has the constraints of what hangs on those walls: a door's or window's distance to the nearest wall and
+  its width, an angled wall's place, angle to level, length and thickness, and the length of a loose wall end. They are `hard`,
+  `construction` and of the kinds in `KINDS`, which the linear solver ignores: `parts(dm).place(values)` puts them in place after
+  the axes are solved, in an order where each depends only on what came before. Room names, fixtures and dividers have no
+  constraint; `_hold()` keeps them at their distance to the nearest wall.
 - `agent.py` lets a model correct either kind. `Session.for_plan(res)` gives it a copy of a direct plan, with its own
   prompt and tools (`PLAN_SYSTEM`, `PLAN_EDITS`, `PLAN_TOOLS`). A saved plan opened without its picture can't be corrected.
 - `scene.py` and `solver.py` are the older scene graph. Wall and opening edits on traced drawings still go through it and are then
