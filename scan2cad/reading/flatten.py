@@ -138,7 +138,7 @@ def find_bend(plan: Plan) -> Bend:
                 want.append(t[:, across].mean() - t[:, across])
             noise = [np.full(sum(map(len, want)), NOISE * span)]
             known = _known_lengths(plan, bend, e, across, trust)
-            stretch = 1.0
+            stretch, sized = 1.0, False
             if len(known) >= 2:
                 ratio = np.array([v / max(b[across] - a[across], 1.0) for a, b, v in known])
                 stretch = float(np.median(ratio))
@@ -148,6 +148,7 @@ def find_bend(plan: Plan) -> Bend:
                     rows.append((bend.weights(b) - bend.weights(a)) * DIMENSION_WEIGHT)
                     want.append((v - (b - a)[:, across]) * DIMENSION_WEIGHT)
                     noise.append(np.full(len(v), DIMENSION_NOISE * span))
+                    sized = True
                 else:
                     stretch = 1.0
             base = (stretch - 1) * (knots[:, across] - knots[:, across].mean())
@@ -159,6 +160,9 @@ def find_bend(plan: Plan) -> Bend:
                 shift = np.linalg.lstsq(m, np.r_[want * weight, np.zeros(len(hold))], rcond=None)[0]
                 weight = 1 / (1 + ((rows @ shift - want) / noise) ** 2)
             shift = shift + base
+            if not sized:  # a smaller plan has smaller errors too, so without dimensions the fit always shrinks it
+                at = bend.weights(ends) @ shift
+                shift = shift - np.polyfit(ends[:, across], at, 1)[0] * knots[:, across]
             shifts.append(shift - np.median(bend.weights(ends) @ shift))
         bend.dx, bend.dy = shifts
     return bend
@@ -166,9 +170,27 @@ def find_bend(plan: Plan) -> Bend:
 
 def unbend(plan: Plan, bend: Bend, reading: dict) -> tuple[Sheet, dict, Callable]:
     """The picture with the bend taken out, the reading on that picture, and the way from there to the old picture."""
-    sheet, k, o = plan.sheet, plan.mm_per_px, np.array(plan.origin_px)
+    k, o = plan.mm_per_px, np.array(plan.origin_px)
+    return _redraw(plan.sheet, lambda p: bend((p - o) * k) / k + o, reading)
+
+
+def unfold(sheet: Sheet, reading: dict) -> tuple[Sheet, dict, Callable]:
+    """The same for the folds that were found over the whole sheet, keeping the plan where it is and as it is turned."""
+    pts = np.array([(q["x"], q["y"]) for q in reading["outline"]], float)
+    goal = sheet.unfold(pts)
+    a, b = (pts - pts.mean(0)) @ [1, 1j], (goal - goal.mean(0)) @ [1, 1j]
+    turn = np.vdot(b, a)
+    turn /= abs(turn)
+
+    def there(p: np.ndarray) -> np.ndarray:
+        z = (sheet.unfold(p) - goal.mean(0)) @ [1, 1j] * turn
+        return np.column_stack([z.real, z.imag]) + pts.mean(0)
+
+    return _redraw(sheet, there, reading)
+
+
+def _redraw(sheet: Sheet, there: Callable, reading: dict) -> tuple[Sheet, dict, Callable]:
     W, H = sheet.size
-    there = lambda p: bend((p - o) * k) / k + o  # noqa: E731
     rim = np.array([(x, y) for t in np.linspace(0, 1, 9) for x, y in ((t * W, 0), (t * W, H), (0, t * H), (W, t * H))])
     corner = np.floor(there(rim).min(0))
     w, h = np.ceil(there(rim).max(0) - corner).astype(int)
@@ -252,6 +274,9 @@ def settle(reading: dict, sheet: Sheet, scale_note: float | None = None, title: 
     """Measure a plan on a scan or photo, flattening its picture until the lines in it are straight."""
     describe = describe or (lambda x, y: (x, y))
     through = lambda then, back: lambda x, y: then(*back(np.array([[x, y]]))[0])  # noqa: E731
+    if sheet.unfold and len(reading["outline"]) > 2:
+        sheet, reading, back = unfold(sheet, reading)
+        describe = through(describe, back)
     squared = upright(reading, sheet)
     if squared:
         sheet, reading, back = squared
