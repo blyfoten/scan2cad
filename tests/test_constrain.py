@@ -7,7 +7,7 @@ from copy import deepcopy
 import pytest
 
 from scan2cad.cad.agent import apply_edits, list_items
-from scan2cad.cad.constrain import _at, constrain, set_dimension
+from scan2cad.cad.constrain import _at, constrain, release, set_dimension
 from scan2cad.cad.datum import DatumModel
 from scan2cad.cad.plan_edit import EditError
 from scan2cad.reading.to_cad import to_result
@@ -154,3 +154,14 @@ def test_the_web_app_shows_and_changes_dimensions(res):
     outer = next(t.id for t in web.JOBS[jid].result.datum.thickness_classes.values() if t.role == "exterior")
     out = client.post(f"/api/jobs/{jid}/datum/edit", json={"op": "set_thickness_class", "id": outer, "value": 400}).json()
     assert size(web.JOBS[jid].result)[0] == pytest.approx(10000, abs=0.5) and out["datum"]["remaining_dof"] == 0
+
+
+def test_a_locked_thickness_in_an_older_plan_can_be_changed(res):
+    dm = res.datum
+    tid = next(iter(dm.thickness_classes))
+    release(dm)
+    dm.thickness_classes[tid].locked = True
+    constrain(dm)
+    assert exactly_constrained(dm)
+    set_dimension(dm, f"K_{tid}", 250)
+    assert dm.thickness_classes[tid].thickness_mm == pytest.approx(250) and exactly_constrained(dm)

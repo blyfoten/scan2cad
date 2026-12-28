@@ -152,6 +152,8 @@ def constrain(dm: DatumModel, keep: str | None = None) -> list[str]:
     _split_chains(dm)
     dropped = _drop_conflicts(dm, keep)
     _tie_ends(dm)
+    for t in dm.thickness_classes.values():
+        t.locked = False  # older plans; the constraint added below takes over and can be changed
     basis = _Basis(len(dm.axes) + len(dm.thickness_classes))
     for row in _fixed_rows(dm):
         basis.add(row)
