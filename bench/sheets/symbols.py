@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from bench.sheets.drawing import Drawing
-from scan2cad.cad.plan import Pt
+from scan2cad.cad.plan import Opening, Pt, Wall
 
 
 @dataclass
@@ -171,3 +171,23 @@ FURNITURE: dict[str, list[Furniture]] = {
     "garage": [(car, "car", (1900, 1900), 4500, 0), (shelf, "shelf", (1200, 1800), 500, 300)],
     "hall": [(wardrobe, "wardrobe", (1200, 1800), 600, 700)],
 }
+
+
+def sliding_door_symbol(wall: Wall, o: Opening) -> list[tuple[Pt, Pt]]:
+    """Jambs plus two panels drawn as single lines. Our own CAD export draws them as outlines; the generated sheets
+    keep this simpler style, so that saved AI readings and scores stay valid."""
+    ux, uy = wall.direction
+    nx, ny = -uy, ux
+    cx, cy = o.center(wall)
+    h, t = o.width / 2, wall.thickness / 2
+    segs = []
+    for k in (-1, 1):
+        px, py = cx + k * ux * h, cy + k * uy * h
+        segs.append(((px - nx * t, py - ny * t), (px + nx * t, py + ny * t)))
+    # Two overlapping leaf tracks (55% each, offset across wall thickness)
+    p1_a = (cx - ux * h + nx * t * 0.2, cy - uy * h + ny * t * 0.2)
+    p1_b = (cx + ux * (h * 0.1) + nx * t * 0.2, cy + uy * (h * 0.1) + ny * t * 0.2)
+    p2_a = (cx - ux * (h * 0.1) - nx * t * 0.2, cy - uy * (h * 0.1) - ny * t * 0.2)
+    p2_b = (cx + ux * h - nx * t * 0.2, cy + uy * h - ny * t * 0.2)
+    segs.extend([(p1_a, p1_b), (p2_a, p2_b)])
+    return segs
