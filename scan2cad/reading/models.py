@@ -194,9 +194,11 @@ class Antigravity(Model):
         self.spec = f"agy:{name}"
 
     def space(self, w, h):
-        return prompts.PER_MILLE
+        return super().space(w, h) if self.name.startswith("claude") else prompts.PER_MILLE
 
     def to_pixels(self, answer, w, h):
+        if self.name.startswith("claude"):
+            return answer
         return map_points(answer, lambda x, y: (x * w / 1000, y * h / 1000))
 
     def _call(self, image, prompt, schema):

@@ -35,6 +35,14 @@ SHEET_SCHEMA = _obj({
     "scale_denominator": MAYBE_NUM,
 })
 
+PAPER_SIZES = {"A0": (841, 1189), "A1": (594, 841), "A2": (420, 594), "A3": (297, 420), "A4": (210, 297)}
+
+PHOTO_SCHEMA = _obj({
+    "text_top_points": {"type": "string", "enum": ["up", "right", "down", "left"]},
+    "paper_corners": _arr(POINT),
+    "paper_size": {"type": "string", "enum": [*PAPER_SIZES, "unknown"]},
+})
+
 PLAN_SCHEMA = _obj({
     "outline": _arr(POINT),
     "rooms": _arr(_obj({"name": STR, "printed_area_m2": MAYBE_NUM, "polygon": _arr(POINT)})),
