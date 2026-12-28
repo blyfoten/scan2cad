@@ -170,7 +170,20 @@ def symbols(lines: list[np.ndarray], link: float = 20.0) -> list[np.ndarray]:
     groups: dict[int, list[np.ndarray]] = {}
     for i, pl in enumerate(lines):
         groups.setdefault(root(i), []).append(pl)
-    return [np.array([np.vstack(g).min(0), np.vstack(g).max(0)]) for g in groups.values()]
+    boxes = [np.array([np.vstack(g).min(0), np.vstack(g).max(0)]) for g in groups.values()]
+    # The two leaves of a sliding door do not touch: they overlap within the same stretch of wall.
+    i = 0
+    while i < len(boxes):
+        for j in range(i + 1, len(boxes)):
+            a, b = boxes[i], boxes[j]
+            same = np.abs(a - b).max(0) < 5
+            if same.any() and (np.maximum(a[0], b[0]) < np.minimum(a[1], b[1])).all():
+                boxes[i] = np.array([np.minimum(a[0], b[0]), np.maximum(a[1], b[1])])
+                del boxes[j]
+                break
+        else:
+            i += 1
+    return boxes
 
 
 def match(centres: np.ndarray, boxes: list[np.ndarray], t: np.ndarray, area: np.ndarray | None) -> dict:

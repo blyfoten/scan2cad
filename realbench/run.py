@@ -73,11 +73,14 @@ def run_model(spec: str, effort: str, path: Path, page: int, out: Path, looks: i
                    "output_tokens": sum(c.get("output_tokens", 0) for c in calls)}
 
 
-def run_all(name: str, convert, sheets: list[dict], drawings: Path, out: Path, jobs: int = 1) -> dict:
+def run_all(name: str, convert, sheets: list[dict], drawings: Path, out: Path, jobs: int = 1,
+            references: Path = HERE / "references") -> dict:
     out.mkdir(parents=True, exist_ok=True)
 
     def one(s: dict) -> dict | None:
         row = {"file": s["file"], "page": s["page"], "note": s["note"], "reference": s["reference"]}
+        if "group" in s:
+            row["group"] = s["group"]
         path = drawings / s["file"]
         if not path.exists():
             print(f"  {s['file']}: not in {drawings}, skipped")
@@ -96,7 +99,7 @@ def run_all(name: str, convert, sheets: list[dict], drawings: Path, out: Path, j
             row["error"] = f"{type(e).__name__}: {e}"
         row["seconds"] = round(time.perf_counter() - t0, 1)
         if s["reference"]:
-            ref = load_reference(HERE / "references" / f"{s['reference']}.json")
+            ref = load_reference(references / f"{s['reference']}.json")
             results = []
             for f in files:
                 try:
@@ -111,17 +114,24 @@ def run_all(name: str, convert, sheets: list[dict], drawings: Path, out: Path, j
 
     with ThreadPoolExecutor(jobs) as pool:
         rows = [r for r in pool.map(one, sheets) if r]
-    scored = [r["score"] for r in rows if "score" in r]
-    summary = {"name": name, "sheets": len(scored), "mean_f1": round(sum(s["f1"] for s in scored) / max(len(scored), 1), 3)}
-    for k in ("doors", "windows"):
-        true, found, hit = (sum(s[k][f] for s in scored) for f in ("true", "found", "matched"))
-        summary[k] = {"recall": round(hit / true, 3) if true else None, "precision": round(hit / found, 3) if found else None}
+    summary = {"name": name, **totals([r["score"] for r in rows if "score" in r])}
+    groups = list(dict.fromkeys(r["group"] for r in rows if "group" in r))
+    if groups:
+        summary["groups"] = {g: totals([r["score"] for r in rows if r.get("group") == g and "score" in r]) for g in groups}
     known = [r["kind_ok"] for r in rows if "kind_ok" in r]
     if known:
         summary["sheet_kinds_right"] = f"{sum(known)}/{len(known)}"
     (out / "results.json").write_text(json.dumps({"summary": summary, "sheets": rows}, ensure_ascii=False, indent=1),
                                       encoding="utf-8")
     return summary
+
+
+def totals(scored: list[dict]) -> dict:
+    out = {"sheets": len(scored), "mean_f1": round(sum(s["f1"] for s in scored) / max(len(scored), 1), 3)}
+    for k in ("doors", "windows"):
+        true, found, hit = (sum(s[k][f] for s in scored) for f in ("true", "found", "matched"))
+        out[k] = {"recall": round(hit / true, 3) if true else None, "precision": round(hit / found, 3) if found else None}
+    return out
 
 
 def line(r: dict) -> str:
@@ -139,7 +149,9 @@ def line(r: dict) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--drawings", type=Path, required=True, help="folder with the drawing files")
+    ap.add_argument("--drawings", type=Path, help="folder with the drawing files")
+    ap.add_argument("--sheets", type=Path, default=HERE / "sheets.json",
+                    help="another list of sheets, with a references/ folder beside it (see bench.sheets)")
     ap.add_argument("--model", action="append", default=[], help="see scan2cad.reading.models; may be repeated")
     ap.add_argument("--effort", default="high")
     ap.add_argument("--looks", type=int, default=2)
@@ -153,7 +165,11 @@ def main() -> None:
     if not a.model and not a.command:
         ap.error("give at least one --model or a --command")
 
-    sheets = json.loads((HERE / "sheets.json").read_text(encoding="utf-8"))
+    if a.drawings is None:
+        if a.sheets == HERE / "sheets.json":
+            ap.error("--drawings is needed for the real sheets")
+        a.drawings = a.sheets.parent / "drawings"
+    sheets = json.loads(a.sheets.read_text(encoding="utf-8"))
     sheets = [s for s in sheets if not a.only or any(o in s["file"] for o in a.only)]
     jobs = []
     if a.command:
@@ -164,11 +180,15 @@ def main() -> None:
     for name, convert in jobs:
         print(f"\n{name}")
         folder = "".join(c if c.isalnum() or c in "-." else "_" for c in name)
-        summaries.append(run_all(name, convert, sheets, a.drawings, a.out / folder, a.jobs))
+        summaries.append(run_all(name, convert, sheets, a.drawings, a.out / folder, a.jobs,
+                                 a.sheets.parent / "references"))
     print()
     for s in summaries:
         print(f"{s['name']}: mean wall F1 {s['mean_f1']:.3f} on {s['sheets']} sheets, doors {s['doors']}, "
               f"windows {s['windows']}" + (f", sheet kinds {s['sheet_kinds_right']}" if "sheet_kinds_right" in s else ""))
+        for g, t in s.get("groups", {}).items():
+            print(f"  {g:14} walls {t['mean_f1']:.2f}  doors {t['doors']['recall'] or 0:.2f}  windows {t['windows']['recall'] or 0:.2f}  "
+                  f"({t['sheets']} sheets)")
 
 
 if __name__ == "__main__":

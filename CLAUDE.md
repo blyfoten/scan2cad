@@ -9,7 +9,7 @@ All commands assume the repo root as cwd. There is no packaging config (no `pypr
 never bare `pytest`.
 
 ```bash
-python -m pytest tests/ -q                       # full suite (~70s, 86 tests)
+python -m pytest tests/ -q                       # full suite (~100s, 110 tests)
 python -m pytest tests/test_pipeline.py -v       # one file
 python -m pytest tests/test_pipeline.py::test_full_reconstruction_pipeline -v   # one test
 
@@ -32,6 +32,8 @@ python -m scan2cad.cad.web                                               # web a
 python -m scan2cad.reading plan.pdf --model agy:gemini-4-neon-low --out out/   # .dxf + .d2c.json per floor plan
 python -m scan2cad.cad.convert plan.pdf|saved.d2c.json out.dxf --no-ai   # trace lines, or export a saved plan
 python -m realbench.run --drawings DIR --model agy:gemini-4-neon-low           # score on real sheets
+python -m bench.sheets.make --count 12 --seed 1                                # realistic generated sheets, see bench/sheets/README.md
+python -m realbench.run --sheets bench/cases/sheets/sheets.json --model ...    # score on those
 python -m bench.synth --count 12 --seed 1; python -m bench.run --converter scan2cad.cad.convert:convert
 python -m pytest tests/test_reading.py -q                                 # offline
 ```
