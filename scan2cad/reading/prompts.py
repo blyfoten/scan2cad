@@ -11,6 +11,18 @@ or null if there is none. If different paper sizes have different scales, use th
 
 {space}"""
 
+PHOTO = """This image is a scan, a screenshot or a photo of a drawing sheet. It will be turned upright and, if it
+is a photo of paper, flattened.
+
+text_top_points: which way the tops of the letters point in the image, for most of the text on the sheet and
+in the title block. up means the text already reads normally.
+paper_corners: only for a photo of a paper sheet, the four corners of the paper in the image, clockwise. If a
+corner is just outside the photo, give the image corner nearest to it. Leave the list empty for a scan or a
+screenshot, or when the photo shows only part of the sheet.
+paper_size: the paper format printed on the sheet, or unknown. Do not guess it.
+
+{space}"""
+
 PLAN = """This image shows one floor plan. Read its geometry so it can be rebuilt exactly in CAD.
 {title}
 Software will move each edge you give onto the nearest drawn line, so being on the right line matters more

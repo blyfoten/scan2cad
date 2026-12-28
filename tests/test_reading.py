@@ -189,21 +189,43 @@ def test_second_look_gets_the_problems_and_wins(tmp_path):
     box = (340, 440, 2460, 2160)
     listing = {"drawings": [{"title": "PLAN", "kind": "floor_plan", "top_left": corner(*box[:2]),
                              "bottom_right": corner(*box[2:])}], "scale_denominator": 50}
-    crop = sheets.view(sheets.load(tmp_path / "plan.png"), box)
+    crop = sheets.view(sheets.load(tmp_path / "plan.png"), box)  # a level drawing is only cropped
     seen = lambda r: map_points(r, crop.from_sheet)  # noqa: E731
     first = reading(jitter=4, dims=GOOD_DIMS)
     first["rooms"].pop()
-    model = Scripted([listing, seen(first), seen(reading(jitter=4, dims=GOOD_DIMS))])
+    upright = {"text_top_points": "up", "paper_corners": [], "paper_size": "unknown"}
+    model = Scripted([upright, listing, seen(first), seen(reading(jitter=4, dims=GOOD_DIMS))])
     result = read_sheet(tmp_path / "plan.png", model, cache=tmp_path / "cache")
     assert result.failures == []
     assert result.plans[0].problems == []
     assert len(result.plans[0].rooms) == 2
-    assert "large solid area" in model.prompts[2]
+    assert "large solid area" in model.prompts[3]
 
     # The same questions again are answered from disk.
     again = Scripted([])
     assert read_sheet(tmp_path / "plan.png", again, cache=tmp_path / "cache").plans[0].problems == []
     assert again.prompts == []
+
+
+def test_a_sideways_photo_is_flattened_and_squared_up():
+    flat = cv2.copyMakeBorder(draw(), 700, 700, 1100, 1100, cv2.BORDER_CONSTANT, value=255)
+    h, w = flat.shape
+    cv2.putText(flat, "X", (60, 200), 0, 6, 0, 12)
+    sideways = np.rot90(flat, -1)  # the tops of the letters now point right
+    H, W = sideways.shape
+    seen = np.array([[90, 60], [W - 140, 110], [W - 60, H - 90], [40, H - 50]], np.float32)
+    m = cv2.getPerspectiveTransform(np.array([[0, 0], [W, 0], [W, H], [0, H]], np.float32), seen)
+    photo = sheets.Sheet(cv2.warpPerspective(np.ascontiguousarray(sideways), m, (W, H), borderValue=90), None)
+    answer = {"text_top_points": "right", "paper_size": "unknown",
+              "paper_corners": [{"x": float(x), "y": float(y)} for x, y in seen + 6]}
+    upright = sheets.straighten(photo, answer)
+    assert upright.gray[80:200, 60:180].min() < 90 and upright.paper_mm_per_px is None
+    assert upright.size[0] / upright.size[1] == pytest.approx(w / h, abs=0.05)
+
+    tilted = cv2.warpAffine(draw(), cv2.getRotationMatrix2D((1400, 1300), 1.0, 1), (2800, 2600), borderValue=255)
+    level = sheets.square_up(sheets.Sheet(tilted, None), (0, 0, 2800, 2600)).gray
+    ink = lambda g: np.sort((255 - g[400:2200]).sum(1, dtype=float))[-8:].sum()  # noqa: E731
+    assert ink(level) > 0.8 * ink(draw()) > 1.3 * ink(tilted)
 
 
 def test_gemini_positions_are_converted_to_pixels():

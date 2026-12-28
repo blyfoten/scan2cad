@@ -17,6 +17,7 @@ INK_COVER = 0.30  # share of an edge that must have ink under it to count as a l
 CLEAR_COVER = 0.55  # ... and to be worth a long move; a faint match far away is often the wall's other face
 AREA_TOLERANCE = 0.03
 SCALE_TOLERANCE = 0.02
+TYPICAL_DOOR = 850.0  # mm between the jambs of an ordinary room door; only used when a sheet gives no scale
 
 
 @dataclass
@@ -198,7 +199,8 @@ def _snap_jambs(a, b, ink: Ink, half: float) -> tuple[np.ndarray, np.ndarray]:
     return out[0], out[1]
 
 
-def _scale(reading: dict, rooms: list[Room], ink: Ink, paper: float | None, note: float | None):
+def _scale(reading: dict, rooms: list[Room], doors: list[float], paper: float | None, note: float | None,
+           rough_paper: bool = False):
     """mm per pixel, where it came from, and any disagreement between the sources."""
     found: dict[str, float] = {}
     problems: list[str] = []
@@ -216,15 +218,25 @@ def _scale(reading: dict, rooms: list[Room], ink: Ink, paper: float | None, note
         else:
             problems.append("The printed dimensions do not agree with each other on one scale; "
                             "check their values and end points.")
-    areas = [math.sqrt(r.printed_area_m2 * 1e6 / r.shape.area) for r in rooms if r.printed_area_m2 and r.shape.area > 0]
+    areas = sorted(math.sqrt(r.printed_area_m2 * 1e6 / r.shape.area)
+                   for r in rooms if r.printed_area_m2 and r.shape.area > 0)
     if len(areas) >= 3:
-        k = float(np.median(areas))
-        if sum(abs(v / k - 1) < SCALE_TOLERANCE for v in areas) >= len(areas) / 2:
-            found["room areas"] = k
+        # Rooms read with a wrong corner are off by any amount; the ones read right agree with each other.
+        agree = max(([v for v in areas if k <= v <= k * (1 + 2 * SCALE_TOLERANCE)] for k in areas), key=len)
+        if len(agree) >= max(3, len(areas) / 3):
+            found["room areas"] = float(np.median(agree))
     if not found:
-        return None, "", problems + ["No scale could be worked out: no scale note, dimensions or room areas agree."]
+        rough = float(np.median(areas)) if len(areas) >= 3 else None
+        source = "room areas that disagree" if rough else "typical door width"
+        if not rough and len(doors) >= 3:
+            rough = TYPICAL_DOOR / float(np.median(doors))
+        if not rough:
+            return None, "", problems + ["No scale could be worked out: no scale note, dimensions or room areas agree."]
+        return rough, source, problems + [f"The scale is a guess from the {source}: no scale note, dimensions or "
+                                          "room areas agree. Set it from one known length."]
     measured = [found[k] for k in ("dimensions", "room areas") if k in found]
-    source = next(k for k in ("scale note", "dimensions", "room areas") if k in found)
+    order = ("dimensions", "room areas", "scale note") if rough_paper else ("scale note", "dimensions", "room areas")
+    source = next(k for k in order if k in found)
     if source == "scale note" and len(measured) == 2 and abs(measured[0] / measured[1] - 1) < SCALE_TOLERANCE \
             and abs(found[source] / measured[0] - 1) > SCALE_TOLERANCE:
         problems.append(f"The 1:{note:g} note disagrees with the dimensions and room areas; the sheet was probably "
@@ -237,7 +249,8 @@ def _scale(reading: dict, rooms: list[Room], ink: Ink, paper: float | None, note
 
 
 def measure(reading: dict, gray: np.ndarray, paper_mm_per_px: float | None = None,
-            scale_note: float | None = None, title: str = "", describe=None) -> Plan:
+            scale_note: float | None = None, title: str = "", describe=None,
+            rough_paper: bool = False) -> Plan:
     """reading is in pixels of `gray`. describe(x, y) turns those into the pixels used when wording problems."""
     describe = describe or (lambda x, y: (x, y))
 
@@ -291,7 +304,7 @@ def measure(reading: dict, gray: np.ndarray, paper_mm_per_px: float | None = Non
             problems.append(f"There is a large solid area {at(core)} that is probably a room or shaft "
                             "missing from the list.")
 
-    openings = []
+    openings, doors = [], []
     thickest = 0.06 * span
     for o in reading.get("openings", []):
         a, b = _points([o["jamb_a"]])[0], _points([o["jamb_b"]])[0]
@@ -302,9 +315,11 @@ def measure(reading: dict, gray: np.ndarray, paper_mm_per_px: float | None = Non
         depth = rough.area / max(math.dist(a, b), 1)
         a2, b2 = _snap_jambs(a, b, ink, max(3.0, depth * 0.4))
         openings.append(Opening(o["kind"], cut_opening(solid, a2, b2, thickest) or rough))
+        if o["kind"] == "door":
+            doors.append(math.dist(a2, b2))
     walls = _areas_only(solid.difference(unary_union([_grow(o.shape) for o in openings]))) if openings else solid
 
-    k, source, scale_problems = _scale(reading, rooms, ink, paper_mm_per_px, scale_note)
+    k, source, scale_problems = _scale(reading, rooms, doors, paper_mm_per_px, scale_note, rough_paper)
     problems += scale_problems
     if k:
         for r in rooms:

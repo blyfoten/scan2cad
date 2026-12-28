@@ -28,8 +28,8 @@ python -m scan2cad.self_improvement.runner --auto-tune   # + hyperparameter sear
 AI reading step and its benchmark (new; the drawings are not in the repo, see `realbench/README.md`):
 
 ```bash
-python -m scan2cad.reading plan.pdf --model claude-code:opus --out out/   # DXF + JSON per floor plan
-python -m realbench.run --drawings DIR --model claude-code:opus           # score on real sheets
+python -m scan2cad.reading plan.pdf --model agy:gemini-4-neon-low --out out/   # DXF + JSON per floor plan
+python -m realbench.run --drawings DIR --model agy:gemini-4-neon-low           # score on real sheets
 python -m pytest tests/test_reading.py -q                                 # offline, ~3 s
 ```
 
