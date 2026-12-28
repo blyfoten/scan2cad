@@ -7,7 +7,6 @@ rec = FloorPlanReconstructor(use_ai=False)
 
 samples = [
     "villa-sandstrom-planritning.width-1000.jpg",
-    "IMG_6131.png",
     "Typritning_A-40-1-100.jpg",
     "Typritning_A-40-1-110.jpg",
 ]
