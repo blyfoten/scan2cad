@@ -1,0 +1,308 @@
+"""Turn a measured reading into the parametric plan of scan2cad/cad.
+
+The reading knows walls only as the space between rooms. Here that space is cut into straight walls with a
+centre line and a thickness, openings are hung on them, and printed dimensions become constraints.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+from pathlib import Path
+
+import cv2
+import numpy as np
+from shapely.geometry import LineString, Point, Polygon, box
+from shapely.geometry.polygon import orient
+from shapely.ops import unary_union
+
+from scan2cad.cad import plan as cad
+from scan2cad.cad.datum import DatumModel, PageTransform, ZoneDivider, lift_from_plan
+from scan2cad.cad.datum_solver import solve_datum
+from scan2cad.cad.dim_chains import DimChainCandidate, DimStopCandidate, _snap_coord_to_model, promote_candidates
+from scan2cad.reading.measure import Plan
+
+HAIR = 4.0  # mm
+THINNEST = 30.0  # mm; steps in a wall smaller than this are not walls of their own
+LEVEL = 0.04  # slope under which an edge counts as level or plumb
+MAX_WALL = 0.06  # of the plan's larger side: anything thicker is a block, not a wall
+DIM_REACH = 0.012  # of the plan's larger side: how far a dimension's end may be from the face it measures
+
+
+def _rough(plan: Plan) -> bool:
+    return plan.sheet is not None and (plan.sheet.rough_paper or not plan.sheet.paper_mm_per_px)
+
+
+def _polygons(g) -> list[Polygon]:
+    return [p for p in getattr(g, "geoms", [g]) if p.geom_type == "Polygon" and p.area > 1]
+
+
+def _cluster(lines: list[tuple[float, float]], tol: float) -> list[float]:
+    """Positions of parallel edges, with those that are within tol of each other put on their weighted mean."""
+    groups: list[list[float]] = []  # position, weight
+    for pos, weight in sorted(lines):
+        if groups and pos - groups[-1][0] <= tol:
+            g = groups[-1]
+            g[0] = (g[0] * g[1] + pos * weight) / (g[1] + weight)
+            g[1] += weight
+        else:
+            groups.append([pos, weight])
+    return [g[0] for g in groups]
+
+
+def _edges(solid) -> list[tuple[np.ndarray, np.ndarray]]:
+    out = []
+    for p in _polygons(solid):
+        p = orient(p)  # solid on the left of every edge
+        for ring in (p.exterior, *p.interiors):
+            c = np.asarray(ring.coords)
+            out += [(a, b) for a, b in zip(c, c[1:]) if math.dist(a, b) > 1]
+    return out
+
+
+def _straight_walls(solid, tol: float, thickest: float) -> list[tuple[float, float, float, float]]:
+    """Rectangles x0, y0, x1, y1 that together cover the level and plumb part of the solid."""
+    faces: dict[tuple[int, bool], list] = {(axis, up): [] for axis in (0, 1) for up in (True, False)}
+    for a, b in _edges(solid):
+        d = b - a
+        for axis in (0, 1):  # the coordinate that stays the same along the edge
+            if abs(d[axis]) <= LEVEL * abs(d[1 - axis]):
+                # Opposite faces of a thin wall are never merged, however close they are.
+                faces[axis, bool(d[1 - axis] > 0)].append(((a[axis] + b[axis]) / 2, abs(d[1 - axis])))
+    xs, ys = (_cluster([(p, 1.0) for up in (True, False) for p in _cluster(faces[axis, up], tol)], HAIR)
+              for axis in (0, 1))
+    if len(xs) < 2 or len(ys) < 2:
+        return []
+    size = np.outer(np.diff(ys), np.diff(xs))
+    full = np.zeros(size.shape, bool)
+    for j in range(len(ys) - 1):
+        row = solid.intersection(box(xs[0], ys[j], xs[-1], ys[j + 1]))
+        for i in range(len(xs) - 1):
+            full[j, i] = row.intersection(box(xs[i], ys[j], xs[i + 1], ys[j + 1])).area > 0.5 * size[j, i]
+
+    found = set()
+    for grid, across, flip in ((full, ys, False), (full.T, xs, True)):
+        for j0 in range(len(across) - 1):
+            for j1 in range(j0 + 1, len(across)):
+                if across[j1] - across[j0] > thickest:
+                    break
+                if across[j1] - across[j0] < THINNEST:
+                    continue
+                run = np.r_[False, grid[j0:j1].all(axis=0), False].astype(int)
+                for i0, i1 in zip(np.flatnonzero(np.diff(run) == 1), np.flatnonzero(np.diff(run) == -1)):
+                    found.add((j0, j1, i0, i1) if not flip else (i0, i1, j0, j1))
+    left, walls = size * full, []
+    while found and left.sum() > 1:
+        def gain(r):
+            j0, j1, i0, i1 = r
+            return left[j0:j1, i0:i1].sum() / min(ys[j1] - ys[j0], xs[i1] - xs[i0])  # uncovered length
+
+        best = max(found, key=lambda r: (round(gain(r)), -(r[1] - r[0]) * (r[3] - r[2])))
+        if gain(best) < 2 * tol:
+            break
+        j0, j1, i0, i1 = best
+        left[j0:j1, i0:i1] = 0
+        found.discard(best)
+        walls.append((xs[i0], ys[j0], xs[i1], ys[j1]))
+    return walls
+
+
+def _angled_walls(solid, thickest: float) -> list[tuple[np.ndarray, np.ndarray, float]]:
+    """Centre line and thickness of the walls between two facing edges that are neither level nor plumb."""
+    edges = []
+    for a, b in _edges(solid):
+        d = np.abs(b - a)
+        if min(d) > LEVEL * max(d):
+            edges.append((a, b, math.dist(a, b)))
+    out = []
+    for i, (a, b, la) in enumerate(edges):
+        u = (b - a) / la
+        n = np.array([-u[1], u[0]])  # into the solid
+        for c, d, lc in edges[i + 1:]:
+            if float(np.dot((d - c) / lc, u)) > -0.998:
+                continue
+            t = float(np.dot((c + d) / 2 - a, n))
+            s0, s1 = max(0.0, float(np.dot(d - a, u))), min(la, float(np.dot(c - a, u)))
+            if 0 < t <= thickest and s1 - s0 > t and solid.buffer(1).contains(Point(a + u * (s0 + s1) / 2 + n * t / 2)):
+                out.append((a + u * s0 + n * t / 2, a + u * s1 + n * t / 2, t))
+    return _joined(out)
+
+
+def _joined(walls: list[tuple[np.ndarray, np.ndarray, float]]) -> list[tuple[np.ndarray, np.ndarray, float]]:
+    """Pieces of one wall, cut where another wall meets it, put back together."""
+    todo, out = sorted(walls, key=lambda w: -math.dist(w[0], w[1])), []
+    while todo:
+        a, b, t = todo.pop(0)
+        i = 0
+        while i < len(todo):
+            c, d, tc = todo[i]
+            u = (b - a) / math.dist(a, b)
+            n = np.array([-u[1], u[0]])
+            s = sorted(float(np.dot(p - a, u)) for p in (c, d))
+            off = max(abs(float(np.dot(p - a, n))) for p in (c, d))
+            gap = max(s[0] - math.dist(a, b), -s[1])
+            if off < 0.2 * t and abs(t - tc) < 0.2 * t and gap < 2 * t:
+                lo, hi = min(0.0, s[0]), max(math.dist(a, b), s[1])
+                a, b = a + u * lo, a + u * hi
+                todo.pop(i)
+                i = 0
+            else:
+                i += 1
+        out.append((a, b, t))
+    return out
+
+
+def to_plan(plan: Plan) -> cad.Plan:
+    """The reading as walls, openings and rooms, in mm with y up and the picture's lower left corner at (0, 0)."""
+    k, (ox, oy) = plan.mm_per_px, plan.origin_px
+    height = plan.sheet.size[1] * k if plan.sheet else plan.outline.bounds[3] + oy * k
+    up = lambda x, y: (float(x + ox * k), float(height - oy * k - y))  # noqa: E731
+
+    def flip(g):
+        import shapely
+
+        return shapely.transform(g, lambda c: np.column_stack([c[:, 0] + ox * k, height - oy * k - c[:, 1]]))
+
+    outline = flip(plan.outline)
+    span = max(outline.bounds[2] - outline.bounds[0], outline.bounds[3] - outline.bounds[1])
+    tol = 0.003 * span if _rough(plan) else min(25.0, max(12.0, 1.5 * k))
+    # Openings are cut out of the walls later, so here they are filled. Closing and opening by a hair's
+    # breadth removes the slits and burrs this leaves, which would otherwise split walls in pieces.
+    solid = unary_union([flip(plan.walls), *(flip(o.shape) for o in plan.openings)])
+    hair = max(HAIR, 0.75 * k)
+    for d in (hair, -2 * hair, hair):
+        solid = solid.buffer(d, join_style="mitre")
+
+    out = cad.Plan(meta={"title": plan.title, "scale": {"sx": k, "sy": k, "source": plan.scale_source}})
+    angled = _angled_walls(solid, MAX_WALL * span)
+    slanted = unary_union([LineString([a, b]).buffer(t / 2 + 1, cap_style="flat") for a, b, t in angled]) if angled else None
+    pieces = []
+    for x0, y0, x1, y1 in _straight_walls(solid.difference(slanted) if angled else solid, tol, MAX_WALL * span):
+        t = min(x1 - x0, y1 - y0)
+        # cad.Wall is drawn half a thickness longer at both ends.
+        if x1 - x0 >= y1 - y0:
+            a, b = (x0 + t / 2, (y0 + y1) / 2), (max(x1 - t / 2, x0 + t / 2 + 2), (y0 + y1) / 2)
+        else:
+            a, b = ((x0 + x1) / 2, y0 + t / 2), ((x0 + x1) / 2, max(y1 - t / 2, y0 + t / 2 + 2))
+        pieces.append((a, b, t))
+    pieces += [(tuple(map(float, a)), tuple(map(float, b)), t) for a, b, t in angled]
+    skin = outline.exterior.buffer(max(tol, 30.0))
+    for i, (a, b, t) in enumerate(pieces):
+        wall = cad.Wall(f"W{i}", a, b, float(t), False)
+        (ux, uy), h = wall.direction, t / 2
+        sides = [LineString([(p[0] - s * uy * h, p[1] + s * ux * h) for p in (a, b)]) for s in (1, -1)]
+        wall.exterior = max(s.intersection(skin).length for s in sides) > 0.4 * wall.length
+        out.walls.append(wall)
+
+    shapes = {w.id: w.polygon() for w in out.walls}
+    problems = []
+    for i, o in enumerate(plan.openings):
+        shape = flip(o.shape)
+        hosts = [(shapes[w.id].intersection(shape).area, w.length, w) for w in out.walls]
+        area, _, wall = max(hosts, key=lambda h: (round(h[0] / shape.area, 1), h[1]), default=(0, 0, None))
+        if area < 0.25 * shape.area:
+            problems.append(f"A {o.kind} near ({shape.centroid.x:.0f}, {shape.centroid.y:.0f}) mm has no straight wall.")
+            continue
+        ux, uy = wall.direction
+        along = [(x - wall.a[0]) * ux + (y - wall.a[1]) * uy for x, y in shape.exterior.coords]
+        opening = cad.Opening(f"O{i}", o.kind, wall.id, (min(along) + max(along)) / 2, max(along) - min(along))
+        if o.swing:
+            hinge, tip = (up(*p) for p in o.swing)
+            opening.swing = 1 if ux * (tip[1] - hinge[1]) - uy * (tip[0] - hinge[0]) > 0 else -1
+            opening.hinge_at_start = (hinge[0] - wall.a[0]) * ux + (hinge[1] - wall.a[1]) * uy < opening.offset
+        elif o.kind == "door":
+            problems.append(f"The swing of door O{i} is a guess; it could not be seen on the sheet.")
+        out.openings.append(opening)
+    for r in plan.rooms:
+        for p in _polygons(flip(r.shape)):
+            out.rooms.append(cad.Room(r.name or "RUM", list(p.exterior.coords)[:-1]))
+
+    lost = unary_union(list(shapes.values())).symmetric_difference(solid).area / max(solid.area, 1)
+    if lost > 0.08:
+        problems.append(f"{lost:.0%} of the wall area could not be turned into straight walls.")
+    out.meta["problems"] = plan.problems + problems
+    return out
+
+
+def _dividers(plan: cad.Plan, reach: float) -> list[LineString]:
+    """Where two rooms meet with no wall between them."""
+    walls = unary_union([w.polygon() for w in plan.walls])
+    shapes = [Polygon(r.polygon) for r in plan.rooms]
+    out = []
+    for i, a in enumerate(shapes):
+        for b in shapes[i + 1:]:
+            if a.distance(b) > reach:
+                continue
+            shared = a.exterior.intersection(b.buffer(reach, join_style="mitre")).difference(walls)
+            for part in getattr(shared, "geoms", [shared]):
+                c = list(part.coords) if part.geom_type == "LineString" else []
+                for p, q in zip(c, c[1:]):
+                    d = math.dist(p, q)
+                    if d > 4 * reach:
+                        ex, ey = (q[0] - p[0]) / d * reach, (q[1] - p[1]) / d * reach  # reach into the walls
+                        out.append(LineString([(p[0] - ex, p[1] - ey), (q[0] + ex, q[1] + ey)]))
+    return out
+
+
+def to_datum(plan: Plan, filename: str = "") -> DatumModel:
+    """The reading as a solved parametric plan. Printed dimensions that fit each other are made exact."""
+    flat = to_plan(plan)
+    k, (ox, oy) = plan.mm_per_px, plan.origin_px
+    W, H = plan.sheet.size if plan.sheet else (0, plan.outline.bounds[3] / k + oy)
+    areas = [((c.x, c.y), r.printed_area_m2) for r, c in
+             zip(flat.rooms, (Polygon(r.polygon).representative_point() for r in flat.rooms)) for r in
+             [next(q for q in plan.rooms if (q.name or "RUM") == r.name)] if r.printed_area_m2]
+    model = lift_from_plan(flat, PageTransform(k, k, H, W, scale_source=plan.scale_source), filename,
+                           written_areas=areas)
+    # Walls that share a thickness now have its average. Their ends must follow, or corners would stick out.
+    for w in model.walls.values():
+        half = model.thickness_classes[w.thickness_class_id].thickness_mm / 2
+        for end in (w.start, w.end):
+            if end.axis_id and abs(abs(end.offset_mm) - half) < 0.1 * half:
+                end.offset_mm = math.copysign(half, end.offset_mm)
+    span = max(plan.outline.bounds[2], plan.outline.bounds[3])
+    for line in _dividers(flat, 0.005 * span):
+        did = model.next_id("D")
+        model.dividers[did] = ZoneDivider(did, *line.coords)
+
+    candidates = []
+    for value, a, b in plan.dimensions:
+        dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+        if min(dx, dy) > LEVEL * max(dx, dy) or abs(math.hypot(dx, dy) / value - 1) > 0.05:
+            continue
+        orientation = "v" if dx > dy else "h"
+        ends = [p[0] + ox * k if dx > dy else H * k - oy * k - p[1] for p in (a, b)]
+        stops = []
+        for at in sorted(ends):
+            ref, err = _snap_coord_to_model(model, orientation, at, DIM_REACH * span)
+            stops.append(DimStopCandidate(at / k, at, ref, err))
+        if all(s.ref for s in stops) and stops[0].ref != stops[1].ref:
+            candidates.append(DimChainCandidate(orientation, 0.0, stops, [float(value)], [f"{value:g}"], 0.9, "reading"))
+    promote_candidates(model, sorted(candidates, key=lambda c: sum(s.snap_err_mm for s in c.stops)))
+    solve_datum(model)
+    return model
+
+
+def to_result(plan: Plan, filename: str = ""):
+    """The reading as a job for the web app, with its picture no larger than the app handles well."""
+    from scan2cad.cad.convert import result_from_datum
+    from scan2cad.cad.raster import MAX_SIDE
+
+    gray = plan.sheet.gray
+    shrink = min(1.0, MAX_SIDE / max(gray.shape))
+    if shrink < 1:
+        gray = cv2.resize(gray, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
+        plan = replace(plan, sheet=replace(plan.sheet, gray=gray), mm_per_px=plan.mm_per_px / shrink,
+                       origin_px=tuple(v * shrink for v in plan.origin_px))
+    return result_from_datum(to_datum(plan, filename), gray)
+
+
+def write_cad(plan: Plan, stem: Path) -> cad.Plan:
+    """Write stem.dxf and the editable stem.d2c.json."""
+    from scan2cad.cad.dxf import plan_to_dxf
+
+    model = to_datum(plan)
+    flat = model.compile_to_plan()
+    plan_to_dxf(flat, stem.with_name(stem.name + ".dxf"))
+    model.save(stem.with_name(stem.name + ".d2c.json"))
+    return flat

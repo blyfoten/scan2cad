@@ -46,4 +46,8 @@ scan2cad/ui/temp_sessions/
 /*.png
 /*.jpg
 .reading_cache/
+runs/
+bench/cases/
+feedback/
+data/user/
 realbench/runs/

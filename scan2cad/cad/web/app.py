@@ -27,15 +27,21 @@ from shapely.ops import unary_union
 from scan2cad.cad import agent_agy, agent_cc, ai
 from scan2cad.cad.agent import DATUM_EDIT_OPS, Session, apply_edit, recompute_rooms, run_agent
 from scan2cad.cad.convert import (Options, Prepared, Result, analyze_prepared, build_datum_model, prepare,
+                              result_from_datum,
                               sync_from_datum, sync_from_scene)
-from scan2cad.cad.datum import Provenance, parse_length_mm
+from scan2cad.cad.datum import DatumModel, Provenance, parse_length_mm
 from scan2cad.cad.datum_solver import solve_datum
 from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter_polygons, plan_to_dxf,
                           sliding_door_symbol, window_symbol)
 from scan2cad.cad.feedback import FeedbackLog, latest_feedback
 from scan2cad.cad.layers import DEFAULT_LAYERS, Category
 from scan2cad.cad.residual import compute_residual
+from scan2cad.cad.plan import wall_solids
 from scan2cad.cad.scene import Scene
+from scan2cad.reading import models as readers
+from scan2cad.reading.pipeline import read_sheet
+from scan2cad.reading.sheet import page_count
+from scan2cad.reading.to_cad import to_result
 
 STATIC = Path(__file__).parent / "static"
 MAX_JOBS = 20
@@ -46,9 +52,12 @@ app = FastAPI(title="scan2cad")
 @dataclass
 class Job:
     filename: str
-    prep: Prepared
+    prep: Prepared | None  # None for plans read by AI or opened from a file: there is nothing to trace again
     opts: Options
     result: Result
+    original: DatumModel | None = None  # with prep None: the plan as it was first read or opened
+    title: str = ""
+    siblings: list[str] = field(default_factory=list)  # job ids of the plans on the same sheet, this one included
     agent: dict | None = None  # {"running", "events", "summary", "quality", "cost_usd"}
     history: list = field(default_factory=list)  # undo stack of (scene, scale) snapshots
 
@@ -84,8 +93,7 @@ def overlay(res: Result) -> dict:
     layers: dict[str, list] = {c.value: [] for c in Category}
 
     cuts = unary_union([o.cut(plan.wall(o.wall)) for o in plan.openings]) if plan.openings else None
-    ext = unary_union([w.polygon() for w in plan.walls if w.exterior])
-    inner = unary_union([w.polygon() for w in plan.walls if not w.exterior]).difference(ext)
+    ext, inner = wall_solids(plan.walls)
     for solid, cat in ((ext, Category.WALL_EXT), (inner, Category.WALL_INT)):
         if cuts is not None:
             solid = solid.difference(cuts)
@@ -219,6 +227,8 @@ def summary(jid: str, job: Job) -> dict:
     return {
         "id": jid,
         "filename": job.filename,
+        "traced": job.prep is not None,
+        "plans": [{"id": s, "title": JOBS[s].title or f"Plan {i}"} for i, s in enumerate(job.siblings, 1) if s in JOBS],
         "width": W,
         "height": H,
         "pages": res.page.pages,
@@ -268,7 +278,7 @@ def status():
     agy_st = agent_agy.status()
     cc_st = agent_cc.status()
     default_backend = "agy-neon" if agy_st["available"] else ("claude-code" if cc_st["available"] else "api")
-    return {"ai_available": ai.available(), "claude_code": cc_st, "agy": agy_st, "default_backend": default_backend}
+    return {"readers": readers.available(), "ai_available": ai.available(), "claude_code": cc_st, "agy": agy_st, "default_backend": default_backend}
 
 
 @app.get("/api/feedback")
@@ -278,10 +288,17 @@ def feedback_reports(limit: int = 10):
 
 
 @app.post("/api/convert")
-async def convert(file: UploadFile = File(...), use_ai: bool = Form(True), page: int = Form(0)):
+async def convert(file: UploadFile = File(...), use_ai: bool = Form(True), page: int = Form(0), reader: str = Form("")):
+    """reader: a model from /api/status to read the sheet with; empty traces the lines on this computer."""
     data = await file.read()
     if not data:
         raise HTTPException(400, "Empty file.")
+    if (file.filename or "").lower().endswith(".json"):
+        return await run_in_threadpool(_open_saved, data, file.filename)
+    if reader:
+        if reader not in {r["spec"] for r in readers.available()}:
+            raise HTTPException(400, f"The reader {reader!r} is not available on this computer.")
+        return await run_in_threadpool(_read_with_ai, data, file.filename or "drawing.png", page, reader)
     opts = Options(use_ai=use_ai, page=page)
     try:
         prep = await run_in_threadpool(prepare, data, file.filename or "upload", opts)
@@ -290,6 +307,43 @@ async def convert(file: UploadFile = File(...), use_ai: bool = Form(True), page:
         raise HTTPException(422, f"Could not read this file as a drawing: {e}")
     job = Job(file.filename or "drawing", prep, opts, res)
     return summary(_store(job), job)
+
+
+def _open_saved(data: bytes, filename: str) -> dict:
+    try:
+        dm = DatumModel.from_json(data.decode("utf-8-sig"))
+        if not dm.walls and not dm.free_walls:
+            raise ValueError("it holds no walls")
+        res = result_from_datum(dm)
+    except Exception as e:
+        raise HTTPException(422, f"This is not a saved plan (.d2c.json) that can be opened: {type(e).__name__}: {e}")
+    name = Path(filename).name.removesuffix(".json").removesuffix(".d2c")  # so exports are not named x.d2c.d2c.json
+    job = Job(name, None, Options(use_ai=False), res, original=deepcopy(res.datum))
+    return summary(_store(job), job)
+
+
+def _read_with_ai(data: bytes, filename: str, page: int, reader: str) -> dict:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / f"sheet{Path(filename).suffix.lower() or '.png'}"
+        path.write_bytes(data)
+        try:
+            pages = page_count(path)
+            reading = read_sheet(path, readers.open_model(reader), min(page, pages - 1))
+        except Exception as e:
+            raise HTTPException(422, f"The AI reader could not read this sheet: {e}")
+    if not reading.plans:
+        kinds = ", ".join(sorted({d["kind"].replace("_", " ") for d in reading.drawings})) or "nothing"
+        raise HTTPException(422, "; ".join(reading.failures) or f"No floor plan on this sheet. It shows: {kinds}.")
+    jobs = []
+    for plan in reading.plans:
+        res = to_result(plan, filename)
+        res.page.pages = pages
+        res.warnings += reading.failures
+        jobs.append(Job(filename, None, Options(page=page), res, original=deepcopy(res.datum), title=plan.title))
+    ids = [_store(j) for j in jobs]
+    for j in jobs:
+        j.siblings = ids if len(ids) > 1 else []
+    return summary(ids[0], jobs[0])
 
 
 class Calibration(BaseModel):
@@ -304,6 +358,17 @@ async def calibrate(jid: str, cal: Calibration):
     d = math.dist(cal.p1, cal.p2)
     if d < 5 or cal.mm <= 0:
         raise HTTPException(400, "Pick two points further apart and enter a positive distance.")
+    if job.prep is None:
+        def rescale() -> None:
+            _push_history(job, kind="datum")
+            tr = job.result.datum.transform
+            job.result.datum.rescale(cal.mm / d / tr.mean_scale)
+            tr.scale_source = "user"
+            job.result.scale.source, job.result.scale.confidence = "user", 1.0
+            sync_from_datum(job.result)
+
+        await run_in_threadpool(rescale)
+        return summary(jid, job)
     opts = Options(use_ai=job.opts.use_ai, page=job.opts.page, user_scale={"mm_per_px": cal.mm / d},
                    params=job.opts.params)
     job.result = await run_in_threadpool(analyze_prepared, job.prep, opts)
@@ -314,6 +379,12 @@ async def calibrate(jid: str, cal: Calibration):
 @app.post("/api/jobs/{jid}/reset-scale")
 async def reset_scale(jid: str):
     job = _job(jid)
+    if job.prep is None:
+        _push_history(job, kind="datum")
+        pages = job.result.page.pages
+        job.result = await run_in_threadpool(result_from_datum, deepcopy(job.original), job.result.page.gray)
+        job.result.page.pages = pages
+        return summary(jid, job)
     opts = Options(use_ai=job.opts.use_ai, page=job.opts.page, params=job.opts.params)
     job.result = await run_in_threadpool(analyze_prepared, job.prep, opts)
     job.opts = opts
@@ -376,6 +447,8 @@ def _agent_thread(jid: str, job: Job, backend: str) -> None:
 def start_agent(jid: str, backend: str = "agy-neon"):
     """backend: "agy-neon" (default) | "agy-neon-xhigh" | "claude-code" | "api"."""
     job = _job(jid)
+    if job.prep is None:
+        raise HTTPException(400, "The agent only works on traced drawings so far, not on AI readings or saved plans.")
     if backend == "claude-code":
         st = agent_cc.status()
         if not st["available"]:

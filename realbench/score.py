@@ -14,6 +14,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import shapely
 from scipy.signal import fftconvolve
 from scipy.spatial import cKDTree
 from shapely.geometry import Polygon, box
@@ -36,6 +37,20 @@ class Lines:
     walls: list[np.ndarray] = field(default_factory=list)
     doors: list[np.ndarray] = field(default_factory=list)
     windows: list[np.ndarray] = field(default_factory=list)
+    joints: object = None  # where walls on different layers touch: a line in the file, but no wall face
+
+
+def _joints(layers: dict[str, list[np.ndarray]]):
+    solids = []
+    for loops in layers.values():
+        solid = Polygon()
+        for pts in loops:
+            if len(pts) > 3 and np.hypot(*(pts[0] - pts[-1])) < 1:
+                solid = solid.symmetric_difference(Polygon(pts).buffer(0))  # loops inside loops are holes
+        solids.append(solid)
+    shared = [a.boundary.intersection(b.boundary.buffer(1)) for i, a in enumerate(solids) for b in solids[i + 1:]
+              if a.intersection(b).area < 0.01 * min(a.area, b.area)]
+    return unary_union(shared).buffer(2) if shared else None
 
 
 def sample(lines: list[np.ndarray], step: float = STEP) -> np.ndarray:
@@ -54,6 +69,7 @@ def read_dxf(path: Path) -> Lines:
     doc = ezdxf.readfile(path)
     k = UNITS.get(doc.header.get("$INSUNITS", 0), 1.0)
     out = Lines()
+    wall_layers: dict[str, list[np.ndarray]] = {}
 
     def visit(e, inherited=None, depth=0):
         layer = inherited if e.dxf.layer == "0" and inherited else e.dxf.layer
@@ -75,9 +91,12 @@ def read_dxf(path: Path) -> Lines:
                 pts = np.array([(v.x, -v.y) for v in sub.flattening(1.0)]) * k
                 if len(pts) > 1:
                     target.append(pts)
+                    if target is out.walls:
+                        wall_layers.setdefault(layer, []).append(pts)
 
     for e in doc.modelspace():
         visit(e)
+    out.joints = _joints(wall_layers)
     return out
 
 
@@ -176,6 +195,8 @@ def score(pred: Lines, ref: Reference, other_plans: bool = False) -> dict:
     none = {"f1": 0.0, "recall": 0.0, "precision": 0.0, "median_mm": None, "size_error_mm": None,
             "doors": match(ref.doors, [], np.zeros(2), None), "windows": match(ref.windows, [], np.zeros(2), None)}
     pts = sample(pred.walls)
+    if pred.joints is not None and not pred.joints.is_empty and len(pts):
+        pts = pts[~shapely.contains_xy(pred.joints, pts)]
     if len(pts) < 20 or max(np.ptp(pts, axis=0)) > 1e6:
         return none
     t = align(pts, ref.faces)

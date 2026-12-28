@@ -11,7 +11,7 @@ import pytest
 from realbench.score import Lines, load_reference, read_dxf, score
 from scan2cad.reading import models, sheet as sheets
 from scan2cad.reading.measure import measure
-from scan2cad.reading.output import write_dxf
+from scan2cad.reading.to_cad import to_datum, to_plan, write_cad
 from scan2cad.reading.pipeline import read_sheet
 from scan2cad.reading.schema import map_points
 
@@ -127,7 +127,7 @@ def write_reference(path):
 
 def test_dxf_scores_full_marks_against_its_own_geometry(tmp_path):
     ref = write_reference(tmp_path / "ref.json")
-    write_dxf(measure(reading(jitter=5), draw(), MM_PER_PX / 50, 50), tmp_path / "a.dxf")
+    write_cad(measure(reading(jitter=5), draw(), MM_PER_PX / 50, 50), tmp_path / "a")
     s = score(read_dxf(tmp_path / "a.dxf"), ref)
     assert s["f1"] > 0.99
     assert s["doors"] == {"true": 1, "found": 1, "matched": 1}
@@ -258,3 +258,125 @@ def test_images_fit_what_the_model_reads_unshrunk():
         a, b = sheets.fit_size(w, h)
         assert math.ceil(a / 28) * math.ceil(b / 28) <= 4784 and max(a, b) <= 2576
         assert a / b == pytest.approx(w / h, rel=0.01)
+
+
+def reading_with_swing():
+    """The test house, with the door's quarter circle drawn: hinged at its lower end, opening to the right."""
+    img = draw()
+    t = np.radians(np.linspace(0, 90, 60))
+    arc = np.array([px((6050 + 900 * math.sin(a), 3900 - 900 * math.cos(a))) for a in t])
+    cv2.polylines(img, [np.round((arc - 0.5) * 16).astype(np.int32)], False, 170, 2, cv2.LINE_AA, 4)
+    plan = measure(reading(jitter=4, dims=GOOD_DIMS), img, MM_PER_PX / 50, 50)
+    plan.sheet = sheets.Sheet(img, MM_PER_PX / 50)
+    return plan
+
+
+def test_a_reading_becomes_a_parametric_plan():
+    from scan2cad.cad.dxf import door_symbol
+
+    model = to_datum(reading_with_swing())
+    flat = model.compile_to_plan()
+    assert len(flat.walls) == 5 and not model.free_walls
+    assert sorted(r.name for r in flat.rooms) == ["LEFT", "RIGHT"]
+    assert [c.priority for c in model.constraints.values()] == ["hard", "hard"]
+    x0, y0, x1, y1 = flat.bounds()
+    assert (x1 - x0, y1 - y0) == pytest.approx((10000, 8000), abs=0.15)  # the printed dimensions
+    door = next(o for o in flat.openings if o.kind == "door")
+    wall = flat.wall(door.wall)
+    assert not wall.exterior and door.width == pytest.approx(900, abs=15)
+    hinge, leaf, closed = door_symbol(wall, door)
+    assert leaf[0] - hinge[0] > 700 and hinge[1] < closed[1]  # opens to the right, hung at the lower end
+
+
+def test_a_real_angled_wall_keeps_its_angle():
+    plan = measure(reading(30, jitter=2), draw(30), MM_PER_PX / 50, 50)
+    flat = to_plan(plan)
+    assert len(flat.walls) == 5
+    for w in flat.walls:
+        turned = math.degrees(math.atan2(w.b[1] - w.a[1], w.b[0] - w.a[0])) % 90
+        assert min(abs(turned - 60), abs(turned - 30)) < 0.5
+
+
+def test_bent_paper_is_straightened():
+    from shapely import transform
+
+    from scan2cad.reading.flatten import flatten
+
+    plan = measure(reading(), draw(), MM_PER_PX / 50, 50)
+    curl = lambda c: c + np.column_stack([0.02 * (c[:, 1] - 4000), 60 * np.sin(c[:, 0] / 2500)])  # noqa: E731
+    plan.outline = transform(plan.outline, curl)
+    plan.walls = transform(plan.walls, curl)
+    for thing in plan.rooms + plan.openings:
+        thing.shape = transform(thing.shape, curl)
+    slant = lambda p: max(min(abs(b - a)) for r in p.rooms  # noqa: E731
+                          for a, b in zip(np.array(r.shape.exterior.coords), np.array(r.shape.exterior.coords)[1:]))
+    assert slant(plan) > 100
+    assert slant(flatten(plan)) < 25
+
+
+def test_saved_plans_open_again_and_can_be_edited(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from scan2cad.cad import convert
+    from scan2cad.cad.web import app as web
+
+    write_cad(reading_with_swing(), tmp_path / "house")
+    monkeypatch.setattr("sys.argv", ["convert", str(tmp_path / "house.d2c.json"), str(tmp_path / "again.dxf")])
+    convert.main()
+    assert (tmp_path / "again.dxf").stat().st_size == pytest.approx((tmp_path / "house.dxf").stat().st_size, rel=0.02)
+
+    client = TestClient(web.app)
+    saved = (tmp_path / "house.d2c.json").read_bytes()
+    job = client.post("/api/convert", files={"file": ("house.d2c.json", saved)}).json()
+    assert len(job["walls_meta"]) == 5 and not job["traced"] and len(job["datum"]["constraints"]) == 2
+    width = next(c for c in job["datum"]["constraints"] if c["values_mm"] == [10000])
+    size = lambda j: [max(p[i] for w in j["walls_meta"] for p in (w["a"], w["b"])) - min(  # noqa: E731
+        p[i] for w in j["walls_meta"] for p in (w["a"], w["b"])) for i in (0, 1)]
+    before = size(job)
+    url = f"/api/jobs/{job['id']}"
+    wider = client.post(url + "/datum/edit", json={"op": "set_constraint_value", "id": width["id"], "value": "10.5 m"}).json()
+    assert (size(wider)[0] - before[0]) * job["scale"]["sx"] == pytest.approx(500, abs=5)
+    # A wall added by hand must not lose the dimensions or the room names.
+    a, b = ([v / job["scale"]["sx"] for v in p] for p in ((0, 0), (0, 0)))
+    x0, y0 = (min(p[i] for w in wider["walls_meta"] for p in (w["a"], w["b"])) for i in (0, 1))
+    k = wider["scale"]["sx"]
+    a, b = [x0, y0 + 5000 / k], [x0 + 5800 / k, y0 + 5000 / k]
+    more = client.post(url + "/edit", json={"actions": [{"op": "add_wall", "x0": a[0], "y0": a[1], "x1": b[0], "y1": b[1],
+                                                         "thickness_mm": 100}]}).json()
+    assert len(more["walls_meta"]) > 5, more.get("edit_notes")
+    assert sorted(c["values_mm"][0] for c in more["datum"]["constraints"]) == [8000, 10500]
+    assert "RIGHT" in {r["name"] for r in more["rooms"]}
+    assert len(client.post(url + "/undo").json()["walls_meta"]) == 5
+    half = client.post(url + "/calibrate", json={"p1": [0, 0], "p2": [1000, 0], "mm": 500 * k}).json()
+    assert half["scale"]["sx"] == pytest.approx(k / 2)
+    assert client.get(url + "/drawing.dxf").status_code == 200
+    assert client.post("/api/convert", files={"file": ("x.json", b'{"a": 1}')}).status_code == 422
+
+
+def test_web_app_reads_a_sheet_with_the_chosen_model(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from scan2cad.cad.web import app as web
+
+    monkeypatch.chdir(tmp_path)
+    client = TestClient(web.app)
+    ok, png = cv2.imencode(".png", draw())
+    whole = sheets.view(sheets.Sheet(draw(), None))
+    corner = lambda x, y: dict(zip("xy", whole.from_sheet(x, y)))  # noqa: E731
+    box = (340, 440, 2460, 2160)
+    crop = sheets.view(sheets.Sheet(draw(), None), box)
+    drawing = {"title": "PLAN", "kind": "floor_plan", "top_left": corner(*box[:2]), "bottom_right": corner(*box[2:])}
+    plan = map_points(reading(jitter=3, dims=GOOD_DIMS), crop.from_sheet)
+    model = Scripted([{"text_top_points": "up", "paper_corners": [], "paper_size": "unknown"},
+                      {"drawings": [drawing, {**drawing, "title": "COPY"}], "scale_denominator": None}] + [plan] * 4)
+    monkeypatch.setattr(web.readers, "available", lambda: [{"spec": "test:one", "label": "Test"}])
+    monkeypatch.setattr(web.readers, "open_model", lambda spec: model)
+    send = lambda reader: client.post("/api/convert", files={"file": ("a.png", png.tobytes())}, data={"reader": reader})  # noqa: E731
+    assert send("replay:/etc").status_code == 400
+    answer = send("test:one")
+    assert answer.status_code == 200, answer.text
+    job = answer.json()
+    assert [p["title"] for p in job["plans"]] == ["PLAN", "COPY"]
+    assert len(job["walls_meta"]) == 5 and job["scale"]["source"] == "dimensions"
+    assert client.get(f"/api/jobs/{job['id']}/residual.png").status_code == 200
+    assert job["residual"]["explained_pct"] > 60

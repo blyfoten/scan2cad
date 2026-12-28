@@ -11,7 +11,7 @@ from shapely.geometry import MultiPolygon, Polygon
 from shapely.ops import unary_union
 
 from scan2cad.cad.layers import DEFAULT_LAYERS, Category
-from scan2cad.cad.plan import Opening, Plan, Pt, Wall
+from scan2cad.cad.plan import Opening, Plan, Pt, Wall, wall_solids
 
 # Dimension style for a mm drawing plotted at 1:100: 2.5 mm text, architectural ticks, whole mm.
 DIM_OVERRIDE = {"dimtxt": 250, "dimtsz": 120, "dimexe": 120, "dimexo": 60, "dimgap": 60,
@@ -147,8 +147,7 @@ def plan_to_dxf(plan: Plan, out: Path) -> None:
     L = {cat: {"layer": name} for cat, name in DEFAULT_LAYERS.items()}
 
     cuts = unary_union([o.cut(plan.wall(o.wall)) for o in plan.openings]) if plan.openings else None
-    ext = unary_union([w.polygon() for w in plan.walls if w.exterior])
-    inner = unary_union([w.polygon() for w in plan.walls if not w.exterior]).difference(ext)
+    ext, inner = wall_solids(plan.walls)
     for solid, cat in ((ext, Category.WALL_EXT), (inner, Category.WALL_INT)):
         if cuts is not None:
             solid = solid.difference(cuts)

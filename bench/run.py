@@ -1,7 +1,7 @@
 """Run a converter over the benchmark and print scores.
 
     python -m bench.run --converter bench.baselines:naive
-    python -m bench.run --converter bench.baselines:oracle --no-real
+    python -m bench.run --converter bench.baselines:oracle
 
 Writes every output DXF plus results.json under runs/<converter name>/.
 """
@@ -114,8 +114,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--converter", required=True, help="module:function, e.g. bench.baselines:naive")
     ap.add_argument("--cases", type=Path, default=Path("bench/cases"))
-    ap.add_argument("--real", type=Path, default=Path("data/real"))
-    ap.add_argument("--no-real", action="store_true")
+    ap.add_argument("--real", type=Path, help="folder with real drawings and a checks.yaml")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
 
@@ -124,7 +123,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     synthetic = run_synthetic(convert, args.cases, out) if args.cases.exists() else []
-    real = [] if args.no_real else run_real(convert, args.real, out)
+    real = run_real(convert, args.real, out) if args.real else []
     # JSON keys must be strings; normalise before printing so both views agree.
     result = json.loads(json.dumps({"converter": args.converter, "synthetic": synthetic, "real": real}))
     (out / "results.json").write_text(json.dumps(result, indent=1), encoding="utf-8")

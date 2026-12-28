@@ -13,7 +13,12 @@ pytesseract>=0.3.10
 pdf2image>=1.16.0
 pydantic>=2.0.0
 pytest>=7.4.0
+pyyaml>=6.0
+rapidocr-onnxruntime>=1.3
+httpx>=0.24  # tests
 pymupdf>=1.24.0
-# Only for the vision models you use (scan2cad/reading):
+# Only for the vision models you use (scan2cad/reading, scan2cad/cad):
 # anthropic
 # google-genai
+# Only for the MCP server (scan2cad/cad/mcp_server.py):
+# mcp
