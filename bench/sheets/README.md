@@ -32,6 +32,16 @@ The buildings vary in layout, wall construction and size, and in language and un
 feet and inches). The sheets vary in how walls, doors and dimensions are drawn, lettering, scale, colour, furniture and
 installations (power, lighting, drains, underfloor heating, ventilation). Some look drawn by hand, some are blueprints.
 
+## Results (2026-12-28, `--count 12 --seed 1`)
+
+Mean wall F1 at 50 mm, 12 sheets per condition. AI readers have not been run on these yet.
+
+| Reader | print | web | scan | copy | folded | binder | all |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Line tracing (`scan2cad.cad.convert --no-ai`) | 0.44 | 0.24 | 0.20 | 0.15 | 0.24 | 0.15 | 0.24 |
+
+Tracing scores 0.22 on the real sheets, so the two sets are about equally hard for it.
+
 ## Files
 
 - `drawings/` is what a reader gets. `sheets.json` lists it, in the format of `realbench/sheets.json`.
