@@ -117,7 +117,10 @@ class Plan:
 
     @classmethod
     def from_json(cls, path: Path) -> Plan:
-        d = json.loads(path.read_text(encoding="utf-8"))
+        return cls.from_dict(json.loads(path.read_text(encoding="utf-8")))
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Plan:
         return cls(
             walls=[Wall(**{**w, "a": tuple(w["a"]), "b": tuple(w["b"])}) for w in d["walls"]],
             openings=[Opening(**o) for o in d["openings"]],

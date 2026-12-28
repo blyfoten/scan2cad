@@ -38,6 +38,7 @@ DWG is not written directly; open the DXF in a CAD program and save it as DWG.
 ```bash
 python -m pytest tests/ -q
 python -m realbench.run --drawings DIR --model agy:gemini-4-neon-low             # real sheets, not in this repository
+python -m bench.sheets.make --count 12                                          # generated sheets, clean to badly photographed
 python -m bench.synth --count 12 --seed 1 && python -m bench.run --converter scan2cad.cad.convert:convert
 ```
 
