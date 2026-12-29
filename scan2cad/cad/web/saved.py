@@ -82,7 +82,7 @@ def thumbnail(res: Result) -> np.ndarray:
     out = cv2.cvtColor((small * 0.5 + 127).astype(np.uint8), cv2.COLOR_GRAY2BGR)
     place = lambda ring: np.array([[(x - x0) * k, (y - y0) * k] for x, y in (res.to_px(*p) for p in ring)]).round().astype(np.int32)  # noqa: E731
     for solid in wall_solids(res.plan.walls):
-        for poly in iter_polygons(solid):
+        for poly in () if solid.is_empty else iter_polygons(solid):
             cv2.fillPoly(out, [place(poly.exterior.coords), *(place(h.coords) for h in poly.interiors)], (110, 118, 15), cv2.LINE_AA)
     return out
 
@@ -96,7 +96,11 @@ def write(jid: str, meta: dict, res: Result, first: DatumModel, new: bool = Fals
             _put(to / "picture.png", _png(res.page.gray))
     _put(to / "plan.d2c.json", res.datum.to_json(include_solve_cache=False).encode())
     _put(to / "first.d2c.json", first.to_json(include_solve_cache=False).encode())
-    _put(to / "thumb.png", _png(thumbnail(res)))
+    try:
+        small = thumbnail(res)
+    except Exception:  # only the picture in the list; the plan is what matters
+        small = np.full((THUMB[1], THUMB[0]), 255, np.uint8)
+    _put(to / "thumb.png", _png(small))
     write_meta(jid, {**meta, "warnings": res.warnings, "pages": res.page.pages, "scale_notes": res.scale.notes,
                      "scale_confidence": res.scale.confidence, "walls": len(res.plan.walls), "rooms": len(res.plan.rooms)})
 
