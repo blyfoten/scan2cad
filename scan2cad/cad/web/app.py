@@ -41,7 +41,7 @@ from scan2cad.cad.dwg import write_plan
 from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter_polygons,
                           sliding_door_symbol, window_symbol)
 from scan2cad.cad.feedback import FeedbackLog, latest_feedback
-from scan2cad.cad.from_walls import plan_from_walls
+from scan2cad.cad.from_walls import given_from_plan, plan_from_walls
 from scan2cad.cad.layers import DEFAULT_LAYERS, Category
 from scan2cad.cad.model3d import Heights, build_model, default_heights
 from scan2cad.cad.plan_edit import EditError, as_scene
@@ -1081,6 +1081,18 @@ def datum_json(jid: str):
     data = dm.to_json(indent=2).encode("utf-8")
     return StreamingResponse(io.BytesIO(data), media_type="application/json",
                              headers=_attachment(f"{job.name}.d2c.json"))
+
+
+@app.get("/api/jobs/{jid}/plan")
+def plan_to_go_on_with(jid: str):
+    """The plan in the form POST /api/plan takes it, for the whiteboard. page: how large the picture (image.png) is in mm; its
+    lower left corner is at (0, 0). picture: whether there is anything on it."""
+    job = _job(jid)
+    res = job.result
+    h, w = res.page.gray.shape
+    return {"id": jid, "name": job.name, "title": job.title, "plans": _plans(job), **given_from_plan(res.plan),
+            "page": [w * res.scale.sx, h * res.scale.sy], "picture": bool(res.page.gray.min() < 250),
+            "scale": {"source": res.scale.source, "confidence": res.scale.confidence}, "warnings": res.warnings}
 
 
 @app.get("/api/jobs/{jid}/model3d")

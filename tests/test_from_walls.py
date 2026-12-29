@@ -13,8 +13,8 @@ from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 
 from scan2cad.cad.convert import result_from_datum
-from scan2cad.cad.from_walls import plan_from_walls
-from scan2cad.cad.plan import Opening, Wall, wall_polygons
+from scan2cad.cad.from_walls import given_from_plan, plan_from_walls
+from scan2cad.cad.plan import Opening, Plan, Wall, wall_polygons
 from scan2cad.cad.web import app as web
 from test_constrain import exactly_constrained
 
@@ -182,3 +182,44 @@ def test_the_web_app_takes_doors_and_room_names():
     {"walls": [{"a": [0, 0], "b": ["nan", 0], "thickness": 100}]}])
 def test_what_is_no_plan_is_refused(plan):
     assert send(**plan).status_code == 422
+
+
+def _in_place(plan):
+    """Walls and openings by where they are, counted from the plan's lower left corner, in whole mm."""
+    x0, y0 = (min(w[end][i] for w in plan["walls"] for end in "ab") for i in (0, 1))
+    at = lambda p: (round(p[0] - x0), round(p[1] - y0))  # noqa: E731
+    walls = sorted((*sorted([at(w["a"]), at(w["b"])]), w["thickness"], w["exterior"]) for w in plan["walls"])
+    openings = []
+    for o in plan["openings"]:
+        (ax, ay), (bx, by) = (plan["walls"][o["wall"]][end] for end in "ab")
+        ux, uy = ((bx - ax) / math.dist((ax, ay), (bx, by)), (by - ay) / math.dist((ax, ay), (bx, by)))
+        k = -1 if o["hinge_at_start"] else 1
+        openings.append((o["kind"], o["width"], at((ax + ux * o["at"], ay + uy * o["at"])),
+                         (round(ux * k, 1) + 0.0, round(uy * k, 1) + 0.0), (round(-uy * o["swing"], 1) + 0.0, round(ux * o["swing"], 1) + 0.0)))
+    return walls, sorted(openings)
+
+
+@pytest.mark.parametrize("walls", [
+    two_rooms(), two_rooms(120, 250),
+    [*two_rooms(), wall("L", (4000, 2000), (6000, 2000), 80)],  # ends in the room
+    [wall("A", (0, 0), (5000, 0), 150), wall("B", (5000, 0), (8000, 2500), 150), wall("C", (0, 0), (0, 3000), 150)]])
+def test_a_plan_comes_back_as_it_was_given(walls):
+    """To the whiteboard and back again: only the place on the page may differ."""
+    openings = [{"wall": 0, "kind": "door", "at": 1500.0, "width": 900.0, "swing": -1, "hinge_at_start": False},
+                {"wall": 1, "kind": "window", "at": 1300.0, "width": 800.0, "swing": 1, "hinge_at_start": True}]
+    client = TestClient(web.app)
+    sent = {"walls": as_json(walls), "openings": openings, "rooms": [{"name": "KITCHEN", "at": (1000, 1000)}]}
+    jid = send(**sent).json()["id"]
+    got = client.get(f"/api/jobs/{jid}/plan").json()
+    assert _in_place(got) == _in_place(sent)  # walls may come in another order and drawn the other way
+    assert [r["name"] for r in got["rooms"]] == (["KITCHEN"] if len(walls) > 3 else [])
+    assert got["picture"] is False and min(got["page"]) > 3000
+
+
+def test_walls_read_from_a_drawing_are_joined():
+    """Such walls overlap or stop a little short. The centre lines must meet, and the pillar must stay."""
+    read = Plan(walls=[Wall("A", (100, 100), (5000, 100), 200, True), Wall("B", (75, 230), (75, 2900), 150, True),
+                       Wall("P", (2500, 260), (2500, 262), 120, False)])
+    a, b, p = given_from_plan(read)["walls"]
+    assert a["a"] == b["a"] == [75, 100] and a["b"] == [5100, 100] and b["b"] == [75, 2975]
+    assert math.dist(p["a"], p["b"]) >= 10

@@ -110,6 +110,7 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
 - `from_walls.py` makes such a plan from walls that another program knows exactly: centre lines, thickness and whether they are
   outer walls. Doors, windows and room names can come along. `POST /api/plan` takes them (the smart-whiteboard's server calls it) and answers with a job like any other;
   `/?job=<id>&view=3d` opens it. With `keep: false` the plan is not saved, for one that is only downloaded. Positions are kept to the half millimetre, unlike `lift_from_plan()`'s usual tolerances for drawings.
+  `given_from_plan()` is the way back, for any plan: `GET /api/jobs/{id}/plan`, with which the whiteboard goes on drawing in it. The two must stay each other's inverse; a test holds them to it.
 - `plan_edit.py` edits those plans straight on the `DatumModel`: one edit, one solve, and nothing else may move. An edit
   that can't be done raises `EditError` and changes nothing. Never send a direct plan through `Scene` to edit it: that
   lifts all walls again and splits them.
