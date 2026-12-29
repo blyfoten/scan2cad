@@ -132,7 +132,8 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
   `--enable-unsafe-webgpu --enable-features=Vulkan --use-angle=vulkan`; the tests cover the model, not the picture.
 - `web/static/edit.js` is editing by hand: select, drag, type a distance. It works in mm on `items` from `summary()` and sends the same actions
   as the agent to `/edit`. `constrain.move_wall()` is for a wall moved by a person: all other walls stay and printed dimensions follow,
-  while the agent's `move_wall` is held by them. Wall ids are the same before and after `_take_over()`.
+  while the agent's `move_wall` is held by them. `constrain.move_end()` moves a wall's end: at a corner
+  the crossing wall comes along, an end on a wall stays on it. Wall ids are the same before and after `_take_over()`.
 - `web/saved.py` keeps every drawing on disk (`SCAN2CAD_DATA`, or `data/user/drawings`), under the job's id. `_job()` opens it from there when it is not in
   memory, so ids and links survive a restart. An endpoint that changes a plan must call `_save()` when it is done. A traced drawing is saved as
   the direct plan `_take_over()` makes of it, so after a restart it can't be traced again. Undo steps are only in memory.

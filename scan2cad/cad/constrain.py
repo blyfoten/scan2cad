@@ -25,8 +25,8 @@ import numpy as np
 from scan2cad.cad.constrain_parts import KINDS, parts
 from scan2cad.cad.datum import DatumConstraint, DatumModel, FaceRef, Provenance, Pt
 from scan2cad.cad.datum_solver import _build_var_map, _constraint_rows, explain_conflicts, solve_datum
-from scan2cad.cad.plan_edit import (EditError, _evidence, _in_building, _in_the_way, _line, _overhang, _put, _spans, _tidy, _wall,
-                                    split_off)
+from scan2cad.cad.plan_edit import (EditError, _evidence, _in_building, _in_the_way, _line, _overhang, _put, _spans, _tidy, _wall, apply,
+                                    split_off, visible_ends)
 
 FREE = 1e-6  # a row that adds less than this to the others follows from them
 AGREE_MM = 0.5
@@ -433,6 +433,58 @@ def move_wall(dm: DatumModel, wid: str, shift: float, alone: bool = False, by: s
         _tidy(dm)
         constrain(dm)
         return f"moved wall {wid} by {shift:+.0f} mm" + (f"; these dimensions followed: {', '.join(followed)}" if followed else "")
+    except BaseException:
+        dm.__dict__.clear()
+        dm.__dict__.update(saved)
+        raise
+
+
+def joints(dm: DatumModel) -> dict[str, list[tuple[str, bool] | None]]:
+    """For both ends of each level or plumb wall: the crossing wall it is joined to, and whether that is a corner, where
+    the crossing wall ends too, rather than somewhere along it. None for an end that meets no crossing wall."""
+    out: dict[str, list[tuple[str, bool] | None]] = {}
+    spans = {o: list(_spans(dm, o)) for o in "vh"}
+    for orientation, i in (("v", 1), ("h", 0)):
+        others = spans["h" if orientation == "v" else "v"]
+        for w, centre, t, *_ in spans[orientation]:
+            out[w.id] = []
+            for p in dm.wall_endpoints_mm(w.id):
+                met = [(abs(p[i] - at), v.id, v.axis_id, vt) for v, at, vt, lo, hi in others
+                       if abs(p[i] - at) <= (vt + t) / 2 + 1 and lo - 1 <= centre <= hi + 1]
+                if not met:
+                    out[w.id].append(None)
+                    continue
+                _, vid, aid, vt = min(met)
+                line = [(lo, hi) for v, _, _, lo, hi in others if v.axis_id == aid]  # a long wall can be in pieces
+                past = (t + vt) / 2 + 1
+                goes_on = any(lo < centre - past and hi > centre - t / 2 - 1 for lo, hi in line) and any(
+                    hi > centre + past and lo < centre + t / 2 + 1 for lo, hi in line)
+                out[w.id].append((vid, not goes_on))
+    return out
+
+
+def move_end(dm: DatumModel, wid: str, end: int, along: float, across: float, by: str = "user") -> str:
+    """Move the start (0) or end (1) of a level or plumb wall and keep it joined. `along` and `across` are mm to the right
+    or up, along the wall and square to it. At a corner the crossing wall comes along, and an end somewhere on a wall
+    slides on it. An end that meets nothing makes the wall longer or shorter. Changes nothing if the plan can't follow."""
+    if wid not in dm.walls:
+        _wall(dm, wid)
+        raise EditError(f"wall {wid} is at an angle")
+    saved, notes = deepcopy(dm.__dict__), []
+    try:
+        joint = joints(dm)[wid][end]
+        if abs(across) > 0.05:
+            notes.append(move_wall(dm, wid, across, by=by))
+        if abs(along) > 0.05 and joint is not None and joint[1]:
+            notes.append(move_wall(dm, joint[0], along, by=by))
+        elif abs(along) > 0.05 and joint is None:
+            p = list(visible_ends(dm, wid)[end])
+            p[0 if dm.axes[dm.walls[wid].axis_id].orientation == "h" else 1] += along
+            x, y = dm.transform.to_px(*p)
+            release(dm)
+            notes.append(apply(dm, {"op": "modify_wall", "id": wid, f"x{end}": x, f"y{end}": y}, None, by))
+            constrain(dm)
+        return "; ".join(notes) or "nothing to move: that end stays on its wall"
     except BaseException:
         dm.__dict__.clear()
         dm.__dict__.update(saved)

@@ -121,6 +121,8 @@ function drawEdit() {
   const svg = $("svg");
   svg.querySelector("#editlayer")?.remove();
   if (!job || on3d) return;
+  const away = grip?.moved && sel?.type === "wall" ? 0.3 : 1;  // the old place fades while the new one is shown
+  svg.querySelectorAll('[data-layer^="wall_"]').forEach(l => l.setAttribute("opacity", away));
   const g = el("g", { id: "editlayer" }, svg), px = 1 / view.k;
   const poly = (ring, attrs) => el("polygon", { points: ring.map(p => toPx(p).join(",")).join(" "), "stroke-width": 2 * px, ...attrs }, g);
   const line = (p, q, attrs) => { const [a, b] = [toPx(p), toPx(q)]; el("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], "stroke-width": 1.4 * px, ...attrs }, g); };
@@ -145,12 +147,20 @@ function drawEdit() {
   const look = { fill: "var(--accent)", "fill-opacity": 0.3, stroke: "var(--accent)" };
   const d = grip?.moved ? grip : null;
   if (sel.type === "wall") {
-    const [a, b] = d ? [d.a, d.b] : [x.a, x.b];
+    const changed = d && x.way !== "a" ? preview() : [], me = changed.find(w => w.id === x.id) || x;
+    const [a, b] = d && x.way === "a" ? [d.a, d.b] : [me.a, me.b];
+    for (const w of changed) if (w.id !== x.id) poly(box4(w.a, w.b, w.thickness), { ...look, "fill-opacity": 0.15 });
     poly(box4(a, b, x.thickness), look);
-    if (d?.guide) line(...d.guide, { stroke: "#7c3aed", "stroke-dasharray": `${6 * px},${4 * px}` });
-    if (d?.end != null || x.way === "a") label([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], round(Math.hypot(...minus(b, a))));
-    else gaps(x, d ? d.shift : 0).forEach(measure);
-    for (const p of [a, b]) { const [cx, cy] = toPx(p); el("circle", { cx, cy, r: 6 * px, fill: "#fff", stroke: "var(--accent)", "stroke-width": 2.5 * px }, g); }
+    for (const guide of d?.guides || []) line(...guide, { stroke: "#7c3aed", "stroke-dasharray": `${6 * px},${4 * px}` });
+    if (d?.stretch || x.way === "a") label([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], round(Math.hypot(...minus(b, a))));
+    else {
+      if (!d?.crossing || d.shift) gaps(x, d ? d.shift : 0).forEach(measure);
+      if (d?.crossing) gaps(wallOf(x.joints[d.end].wall), d.crossing).forEach(measure);
+    }
+    [a, b].forEach((p, n) => {  // an end that is joined to nothing is amber
+      const [cx, cy] = toPx(p);
+      el("circle", { cx, cy, r: 6 * px, fill: "#fff", stroke: x.way === "a" || x.joints[n] ? "var(--accent)" : "#d97706", "stroke-width": 2.5 * px }, g);
+    });
   } else if (sel.type === "opening") {
     const wall = d ? d.wall : wallOf(x.wall), u = d ? unit(wall.a, wall.b) : x.along, centre = d ? d.at : x.at;
     poly(box4(...openingEnds(x, centre, u), wall.thickness), look);
@@ -189,7 +199,7 @@ function gripStart(p, e) {
   p = toMm(p);
   const end = endAt(p, e.pointerType === "touch"), over = hit(p);
   if (end == null && !(over && over.type === sel.type && over.id === sel.id)) return false;
-  grip = { p, end, x: e.clientX, y: e.clientY, moved: false };
+  grip = { p, end, loose: end != null && (e.ctrlKey || e.metaKey), x: e.clientX, y: e.clientY, moved: false };
   return true;
 }
 
@@ -224,40 +234,70 @@ function gripMove(p, e) {
   drawEdit();
 }
 
+// How far a wall goes when it is pulled sideways: in line with another wall, or to a round distance.
+function sideways(w, shift, free) {
+  if (free) return { shift };
+  if (Math.abs(shift) < reach(5)) return { shift: 0 };  // an unsteady hand
+  const b = band(w), others = job.items.walls.filter(o => o.way === w.way && o.id !== w.id && !(together && o.axis === w.axis)).map(o => band(o));
+  const near = (q) => [q.c - b.c, q.low - b.low, q.high - b.high];
+  const line = snapTo(shift, others.flatMap(near), reach(6));
+  if (line !== null) {
+    const q = others.find(q => near(q).includes(line)), c = [q.c, q.low, q.high][near(q).indexOf(line)];
+    return { shift: line, guide: [at(w, Math.min(b.lo, q.lo) - 300, c), at(w, Math.max(b.hi, q.hi) + 300, c)] };
+  }
+  return { shift: w.exterior ? Math.round(shift / STEP) * STEP  // keeps the length of the house round
+    : shift + toStep(gaps(w, shift)) };
+}
+
+const lineOf = (w) => w.axis ?? w.id;  // walls in line share an axis
+
+// The walls as they will be: those that move, and those joined to them, which get longer or shorter.
+function preview() {
+  const shiftOf = (w) => grip.alone ? (w.id === sel.id ? grip.moves[lineOf(w)] : 0) : grip.moves[lineOf(w)] || 0;
+  const out = [];
+  for (const w of job.items.walls) {
+    if (w.way === "a") continue;
+    const i = along(w), side = shiftOf(w);
+    const by = w.joints.map((j, n) => (j ? shiftOf(wallOf(j.wall)) : 0) + (w.id === sel.id && grip.end === n ? grip.stretch : 0));
+    if (side || by[0] || by[1]) out.push({ ...w, a: at(w, w.a[i] + by[0], w.a[1 - i] + side), b: at(w, w.b[i] + by[1], w.b[1 - i] + side) });
+  }
+  return out;
+}
+
 function dragWall(w, p, by, free) {
-  grip.guide = null;
+  grip.guides = [];
   if (w.way === "a") {
     [grip.a, grip.b] = [w.a, w.b].map((q, i) => grip.end == null || grip.end === i ? plus(q, by, 1) : q);
     return;
   }
-  const i = along(w), b = band(w);
-  if (grip.end != null) {
-    const ends = [w.a[i], w.b[i]], other = ends[1 - grip.end], out = Math.sign(ends[grip.end] - other);
-    let v = ends[grip.end] + by[i];
-    if (!free) {
-      const crossing = job.items.walls.filter(o => o.way !== "a" && o.way !== w.way && band(o).lo - 150 <= b.c && b.c <= band(o).hi + 150);
-      const wall = crossing.find(o => Math.abs(v - band(o).c) <= o.thickness / 2 + reach(8));
-      v = wall ? band(wall).c : other + out * Math.round(Math.abs(v - other) / STEP) * STEP;
-    }
-    if ((v - other) * out < w.thickness) v = other + out * w.thickness;
-    grip.a = at(w, grip.end === 0 ? v : ends[0], b.c);
-    grip.b = at(w, grip.end === 1 ? v : ends[1], b.c);
-    return;
-  }
-  let shift = by[1 - i];
+  const i = along(w), joint = grip.end == null ? null : w.joints[grip.end];
+  const pull = (v, shift) => {
+    const to = sideways(v, shift, free);
+    if (to.guide && to.shift) grip.guides.push(to.guide);
+    if (to.shift) grip.moves[lineOf(v)] = to.shift;
+    return to.shift;
+  };
+  grip.moves = {};
+  grip.stretch = grip.shift = grip.crossing = 0;
+  grip.alone = grip.end == null && !together;
+  if (!grip.loose) grip.shift = pull(w, by[1 - i]);
+  if (grip.end == null) return;
+  // A corner takes the crossing wall along. An end somewhere on a wall stays on it. A loose end makes the wall longer or shorter.
+  if (joint && !grip.loose) { if (joint.corner) grip.crossing = pull(wallOf(joint.wall), by[i]); }
+  else grip.stretch = stretched(w, by[i], free);
+}
+
+function stretched(w, by, free) {
+  const i = along(w), b = band(w), ends = [w.a[i], w.b[i]], other = ends[1 - grip.end], out = Math.sign(ends[grip.end] - other);
+  let v = ends[grip.end] + by;
   if (!free) {
-    const others = job.items.walls.filter(o => o.way === w.way && o.id !== w.id && !(together && o.axis === w.axis)).map(o => [o, band(o)]);
-    const near = (q) => [q.c - b.c, q.low - b.low, q.high - b.high];
-    const line = snapTo(shift, others.flatMap(([, q]) => near(q)), reach(6));
-    if (line !== null) {
-      shift = line;
-      const q = others.map(([, q]) => q).find(q => near(q).includes(line)), c = [q.c, q.low, q.high][near(q).indexOf(line)];
-      grip.guide = [at(w, Math.min(b.lo, q.lo) - 300, c), at(w, Math.max(b.hi, q.hi) + 300, c)];
-    } else shift = w.exterior ? Math.round(shift / STEP) * STEP  // keeps the length of the house round
-      : shift + toStep(gaps(w, shift));
+    if (Math.abs(by) < reach(5)) return 0;
+    const crossing = job.items.walls.filter(o => o.way !== "a" && o.way !== w.way && band(o).lo - 150 <= b.c && b.c <= band(o).hi + 150);
+    const wall = crossing.find(o => Math.abs(v - band(o).c) <= o.thickness / 2 + reach(8));
+    v = wall ? band(wall).c : other + out * Math.round(Math.abs(v - other) / STEP) * STEP;
   }
-  grip.shift = shift;
-  [grip.a, grip.b] = [w.a, w.b].map(q => at(w, q[i], b.c + shift));
+  if ((v - other) * out < w.thickness) v = other + out * w.thickness;
+  return v - ends[grip.end];
 }
 
 function dragOpening(o, p, by, free) {
@@ -280,9 +320,11 @@ function gripEnd() {
   const g = grip, x = item();
   if (!g.moved) { grip = null; return; }
   // The preview stays until the answer is here.
-  if (sel.type === "wall" && g.end == null && x.way !== "a") {
-    if (Math.abs(g.shift) >= 0.5) return runEdit([moveWall(x, g.shift)]);
+  if (sel.type === "wall" && x.way !== "a" && !g.loose) {
+    if (g.end == null) { if (Math.abs(g.shift) >= 0.5) return runEdit([moveWall(x, g.shift)]); }
+    else if (g.shift || g.crossing || g.stretch) return runEdit([{ op: "move_end", id: x.id, end: g.end, along_mm: g.crossing || g.stretch, across_mm: g.shift }]);
   } else if (sel.type === "wall") {
+    if (x.way !== "a") ({ a: g.a, b: g.b } = preview()[0] || x);
     const [a, b] = [toPx(g.a), toPx(g.b)], act = { op: "modify_wall", id: x.id };
     if (g.end !== 1) Object.assign(act, { x0: a[0], y0: a[1] });
     if (g.end !== 0) Object.assign(act, { x1: b[0], y1: b[1] });
@@ -334,7 +376,9 @@ function renderSelection() {
   const x = item();
   box.classList.toggle("hidden", !x && tool !== "select");
   if (!x) {
-    box.innerHTML = `<h3>Edit by hand</h3><div class="small muted">Click a wall, door, window, fixture or room to select it. Then drag it, or type exact measurements here.</div>`;
+    box.innerHTML = `<h3>Edit by hand</h3><div class="small muted">Click a wall, door, window, fixture or room to select it. Then drag it, or type exact measurements here.</div>`
+      + (job.changed ? `<div class="row" style="margin-top:8px"><button id="startover" title="Undo brings your changes back">Start over from the plan as first read</button></div>` : "");
+    if ($("startover")) $("startover").onclick = () => send("reset-scale", {}, "Starting over…");
     return;
   }
   const field = (key, name, value, unitText = "mm") => `<label class="segrow"><span>${name}</span><span class="row" style="gap:4px">
@@ -346,7 +390,7 @@ function renderSelection() {
     rows = field("thickness", "Thickness", round(x.thickness)) + gaps(x).map((g, i) => field(`gap${i}`, sideName(g, x.way), round(g.mm))).join("")
       + (mates ? `<label class="toggle small" style="margin-top:6px"><input type="checkbox" id="seltogether" ${together ? "checked" : ""}> Move ${mates === 1 ? "the wall" : `the ${mates} walls`} in line with it too</label>` : "");
     buttons = `<button data-act="exterior">Make it an ${x.exterior ? "inner" : "outer"} wall</button>` + buttons;
-    hint = x.way === "a" ? "Drag the wall or the round handles at its ends." : "Drag the wall sideways, or a round handle to make it longer or shorter. Hold Shift to place it freely. Arrow keys move it 10 mm, with Shift 100 mm.";
+    hint = x.way === "a" ? "Drag the wall or the round handles at its ends." : "Drag the wall sideways, or drag a corner by its round handle: joined walls follow. An amber handle is an end that is joined to nothing; drag it to make the wall longer or shorter, and onto a wall to join them. Hold Ctrl when you start to pull a joined end loose, or Shift to place it freely. Arrow keys move the wall 10 mm, with Shift 100 mm.";
   } else if (sel.type === "opening") {
     title = KIND_NAMES[x.kind] || "Opening";
     rows = `<label class="segrow"><span>Type</span><select data-sel="kind">${Object.entries(KIND_NAMES).map(([k, n]) => `<option value="${k}" ${k === x.kind ? "selected" : ""}>${n}</option>`).join("")}</select></label>`

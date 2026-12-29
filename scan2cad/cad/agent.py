@@ -957,9 +957,12 @@ def _edit_direct(res: Result, a: dict, by: str) -> str:
     dm, op, cid = res.datum, a.get("op"), a.get("id")
     before = {k: x.pos_mm for k, x in dm.axes.items()}
     decides = by == "user" and (op == "modify_constraint" and a.get("values_mm") or op == "add_constraint" and a.get("kind") == "distance")
-    if by == "user" and op == "move_wall" and a.get("delta_mm") is not None:  # a person decides over the dimensions
+    if by == "user" and (op == "move_wall" and a.get("delta_mm") is not None or op == "move_end"):  # a person decides over the dimensions
         try:
-            note = constrain.move_wall(dm, a.get("id"), float(a["delta_mm"]), bool(a.get("alone")), by)
+            if op == "move_end":
+                note = constrain.move_end(dm, a.get("id"), int(a["end"]), float(a.get("along_mm") or 0), float(a.get("across_mm") or 0), by)
+            else:
+                note = constrain.move_wall(dm, a.get("id"), float(a["delta_mm"]), bool(a.get("alone")), by)
         except plan_edit.EditError as e:
             return f"{op} NOT done: {e}"
         sync_from_datum(res)
