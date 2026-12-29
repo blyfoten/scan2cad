@@ -327,6 +327,8 @@ def _find_swing(ink: Ink, a: np.ndarray, b: np.ndarray, depth: float) -> tuple |
     H, W = ink.dark.shape
     x0, y0 = np.maximum(0, np.floor(np.minimum(a, b) - 1.5 * width)).astype(int)
     x1, y1 = np.minimum((W, H), np.ceil(np.maximum(a, b) + 1.5 * width)).astype(int)
+    if x1 <= x0 or y1 <= y0:  # the door is outside the picture
+        return None
     # Door arcs are often drawn in a thin grey line, so look for anything darker than the paper around it.
     part = ink.dark[y0:y1, x0:x1]
     paper = cv2.morphologyEx(part, cv2.MORPH_OPEN, np.ones((15, 15), np.uint8))
@@ -437,6 +439,11 @@ def measure(reading: dict, gray: np.ndarray, paper_mm_per_px: float | None = Non
     ink = Ink(gray, span)
     gap = MERGE_GAP * span
     problems: list[str] = []
+    outside = [p for p in outline_pts
+               if not all(-ink.reach <= v <= size + ink.reach for v, size in zip(p, gray.shape[::-1]))]
+    if outside:
+        problems.append(f"{len(outside)} of the {len(outline_pts)} corners of the outline are outside the image, "
+                        f"the first one {at(*outside[0])}.")
 
     outline = snap_polygon(outline_pts, ink, solid=True)
     if outline is None:
