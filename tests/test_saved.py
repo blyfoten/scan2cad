@@ -153,3 +153,21 @@ def test_many_open_drawings_close_the_oldest_but_not_one_an_agent_works_on(app, 
     assert list(web.JOBS) == [jid(app), jid(others[-1])]
     assert app.client.delete(f"/api/drawings/{jid(app)}").status_code == 409
     assert others[0].client.get(others[0].url).status_code == 200
+
+
+@pytest.mark.parametrize("kept", ["exterior", "none"])
+def test_plans_without_inner_walls_or_any_walls_are_saved(app, kept):
+    gone = [w.id for w in app.res.plan.walls if kept == "none" or not w.exterior]
+    out = app.edit(op="remove_walls", ids=gone)
+    assert out["save_error"] is None and len(out["walls_meta"]) == (0 if kept == "none" else 4)
+    assert len(restart(app)["walls_meta"]) == len(out["walls_meta"])
+
+
+def test_a_picture_for_the_list_that_fails_does_not_stop_saving(app, monkeypatch):
+    def broken(*_):
+        raise ValueError
+    monkeypatch.setattr(saved, "thumbnail", broken)
+    n = len(app.res.plan.openings)
+    assert app.edit(op="remove_openings", ids=[app.res.plan.openings[0].id])["save_error"] is None
+    restart(app)
+    assert len(app.res.plan.openings) == n - 1
