@@ -238,7 +238,7 @@ function gripMove(p, e) {
 function sideways(w, shift, free) {
   if (free) return { shift };
   if (Math.abs(shift) < reach(5)) return { shift: 0 };  // an unsteady hand
-  const b = band(w), others = job.items.walls.filter(o => o.way === w.way && o.id !== w.id && !(together && o.axis === w.axis)).map(o => band(o));
+  const b = band(w), others = job.items.walls.filter(o => o.way === w.way && o.id !== w.id && !(mates(w) && o.axis === w.axis)).map(o => band(o));
   const near = (q) => [q.c - b.c, q.low - b.low, q.high - b.high];
   const line = snapTo(shift, others.flatMap(near), reach(6));
   if (line !== null) {
@@ -250,10 +250,11 @@ function sideways(w, shift, free) {
 }
 
 const lineOf = (w) => w.axis ?? w.id;  // walls in line share an axis
+const mates = (w) => together || w.id !== sel.id;  // the checkbox is about the selected wall
 
 // The walls as they will be: those that move, and those joined to them, which get longer or shorter.
 function preview() {
-  const shiftOf = (w) => grip.alone ? (w.id === sel.id ? grip.moves[lineOf(w)] : 0) : grip.moves[lineOf(w)] || 0;
+  const shiftOf = (w) => together || w.id === sel.id || lineOf(w) !== lineOf(item()) ? grip.moves[lineOf(w)] || 0 : 0;
   const out = [];
   for (const w of job.items.walls) {
     if (w.way === "a") continue;
@@ -279,7 +280,6 @@ function dragWall(w, p, by, free) {
   };
   grip.moves = {};
   grip.stretch = grip.shift = grip.crossing = 0;
-  grip.alone = grip.end == null && !together;
   if (!grip.loose) grip.shift = pull(w, by[1 - i]);
   if (grip.end == null) return;
   // A corner takes the crossing wall along. An end somewhere on a wall stays on it. A loose end makes the wall longer or shorter.
@@ -322,7 +322,7 @@ function gripEnd() {
   // The preview stays until the answer is here.
   if (sel.type === "wall" && x.way !== "a" && !g.loose) {
     if (g.end == null) { if (Math.abs(g.shift) >= 0.5) return runEdit([moveWall(x, g.shift)]); }
-    else if (g.shift || g.crossing || g.stretch) return runEdit([{ op: "move_end", id: x.id, end: g.end, along_mm: g.crossing || g.stretch, across_mm: g.shift }]);
+    else if (g.shift || g.crossing || g.stretch) return runEdit([{ op: "move_end", id: x.id, end: g.end, along_mm: g.crossing || g.stretch, across_mm: g.shift, alone: !together }]);
   } else if (sel.type === "wall") {
     if (x.way !== "a") ({ a: g.a, b: g.b } = preview()[0] || x);
     const [a, b] = [toPx(g.a), toPx(g.b)], act = { op: "modify_wall", id: x.id };

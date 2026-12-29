@@ -226,3 +226,29 @@ def test_starting_over_brings_back_the_plan_as_first_read(outline):
     outline.edit(op="move_wall", id="W0", delta_mm=-500)
     out = outline.client.post(f"{outline.url}/reset-scale").json()
     assert shape(outline.res) == before and not out["changed"] and out["can_undo"]
+
+
+def test_an_end_can_not_slide_off_the_wall_it_is_on():
+    p = [(0, 0), (6000, 0), (6000, 3000), (3000, 3000), (3000, 6000), (0, 6000)]
+    outer = [Wall(f"W{i}", a, b, 200, True) for i, (a, b) in enumerate(zip(p, p[1:] + p[:1]))]
+    app = App(result_from_datum(plan_from_walls(outer + [Wall("I0", (4500, 0), (4500, 3000), 100, False)])))
+    before = shape(app.res)
+    out = app.edit(op="move_end", id="I0", end=1, across_mm=-2500)  # W2, on which it ends, stops at 3000
+    assert "slide off" in out["edit_notes"][0] and shape(app.res) == before
+    assert "NOT done" not in app.edit(op="move_end", id="I0", end=1, across_mm=-500)["edit_notes"][0]
+
+
+def test_an_end_can_move_without_the_walls_in_line():
+    p = [(0, 0), (9000, 0), (9000, 6000), (0, 6000)]
+    outer = [Wall(f"W{i}", a, b, 200, True) for i, (a, b) in enumerate(zip(p, p[1:] + p[:1]))]
+    inner_walls = [Wall("M", (4500, 0), (4500, 6000), 100, False), Wall("L", (0, 3000), (4500, 3000), 100, False),
+                   Wall("R", (4500, 3000), (9000, 3000), 100, False)]
+    for alone in (True, False):
+        app = App(result_from_datum(plan_from_walls(outer + inner_walls)))
+        items = walls(app)
+        l = next(w for w in items.values() if w["way"] == "h" and not w["exterior"])
+        same = [k for k, w in items.items() if w["axis"] == l["axis"]]
+        app.edit(op="move_end", id=l["id"], end=0, across_mm=400, alone=alone)
+        now = walls(app)
+        moved = {k for k in same if abs(now[k]["a"][1] - items[k]["a"][1]) > 1}
+        assert len(same) == 2 and moved == ({l["id"]} if alone else set(same))

@@ -960,7 +960,8 @@ def _edit_direct(res: Result, a: dict, by: str) -> str:
     if by == "user" and (op == "move_wall" and a.get("delta_mm") is not None or op == "move_end"):  # a person decides over the dimensions
         try:
             if op == "move_end":
-                note = constrain.move_end(dm, a.get("id"), int(a["end"]), float(a.get("along_mm") or 0), float(a.get("across_mm") or 0), by)
+                note = constrain.move_end(dm, a.get("id"), int(a["end"]), float(a.get("along_mm") or 0), float(a.get("across_mm") or 0),
+                                          bool(a.get("alone")), by)
             else:
                 note = constrain.move_wall(dm, a.get("id"), float(a["delta_mm"]), bool(a.get("alone")), by)
         except plan_edit.EditError as e:

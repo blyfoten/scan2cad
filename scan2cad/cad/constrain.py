@@ -463,10 +463,10 @@ def joints(dm: DatumModel) -> dict[str, list[tuple[str, bool] | None]]:
     return out
 
 
-def move_end(dm: DatumModel, wid: str, end: int, along: float, across: float, by: str = "user") -> str:
+def move_end(dm: DatumModel, wid: str, end: int, along: float, across: float, alone: bool = False, by: str = "user") -> str:
     """Move the start (0) or end (1) of a level or plumb wall and keep it joined. `along` and `across` are mm to the right
     or up, along the wall and square to it. At a corner the crossing wall comes along, and an end somewhere on a wall
-    slides on it. An end that meets nothing makes the wall longer or shorter. Changes nothing if the plan can't follow."""
+    slides on it. An end that meets nothing makes the wall longer or shorter. `alone` leaves the walls in line with it. Changes nothing if the plan can't follow."""
     if wid not in dm.walls:
         _wall(dm, wid)
         raise EditError(f"wall {wid} is at an angle")
@@ -474,7 +474,7 @@ def move_end(dm: DatumModel, wid: str, end: int, along: float, across: float, by
     try:
         joint = joints(dm)[wid][end]
         if abs(across) > 0.05:
-            notes.append(move_wall(dm, wid, across, by=by))
+            notes.append(move_wall(dm, wid, across, alone, by))
         if abs(along) > 0.05 and joint is not None and joint[1]:
             notes.append(move_wall(dm, joint[0], along, by=by))
         elif abs(along) > 0.05 and joint is None:
@@ -484,6 +484,8 @@ def move_end(dm: DatumModel, wid: str, end: int, along: float, across: float, by
             release(dm)
             notes.append(apply(dm, {"op": "modify_wall", "id": wid, f"x{end}": x, f"y{end}": y}, None, by))
             constrain(dm)
+        if joint is not None and joints(dm)[wid][end] is None:
+            raise EditError(f"wall {wid} would slide off wall {joint[0]}")
         return "; ".join(notes) or "nothing to move: that end stays on its wall"
     except BaseException:
         dm.__dict__.clear()
