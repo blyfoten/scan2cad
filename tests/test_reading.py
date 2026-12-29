@@ -3,6 +3,7 @@
 import json
 import math
 import random
+import re
 
 import cv2
 import numpy as np
@@ -12,7 +13,7 @@ from realbench.score import Lines, load_reference, read_dxf, score
 from scan2cad.reading import models, sheet as sheets
 from scan2cad.reading.measure import measure
 from scan2cad.reading.to_cad import to_datum, to_plan, write_cad
-from scan2cad.reading.pipeline import read_sheet
+from scan2cad.reading.pipeline import read_plan, read_sheet
 from scan2cad.reading.schema import map_points
 
 MM_PER_PX = 5.0
@@ -214,6 +215,25 @@ def test_second_look_gets_the_problems_and_wins(tmp_path):
     again = Scripted([])
     assert read_sheet(tmp_path / "plan.png", again, cache=tmp_path / "cache").plans[0].problems == []
     assert again.prompts == []
+
+
+@pytest.mark.parametrize("kind", [models.Gemini, models.Antigravity])
+def test_a_second_look_speaks_of_positions_as_the_model_gives_them(kind, monkeypatch):
+    sheet = sheets.Sheet(draw(), MM_PER_PX / 50)
+    v = sheets.view(sheet, (340, 440, 2460, 2160))
+    model, prompts = kind("x"), []
+    first = reading(jitter=4, dims=GOOD_DIMS)
+    first["rooms"].pop()
+    per_mille = lambda r: map_points(r, lambda x, y: model.from_pixels(*v.from_sheet(x, y), *v.size))  # noqa: E731
+    answers = [per_mille(first), per_mille(reading(jitter=4, dims=GOOD_DIMS))]
+    monkeypatch.setattr(model, "_call", lambda image, prompt, schema: (prompts.append(prompt), (answers[len(prompts) - 1], {}))[1])
+    assert read_plan(sheet, (340, 440, 2460, 2160), model, scale_note=50, cache=None).problems == []
+    previous = json.loads(prompts[1].split("Your earlier reading:\n")[1].split("\n")[0])
+    for p, q in zip(previous["outline"], answers[0]["outline"], strict=True):
+        assert (p["x"], p["y"]) == pytest.approx((q["x"], q["y"]), abs=0.06)
+    x, y = map(int, re.search(r"solid area near \((\d+), (\d+)\)", prompts[1]).groups())
+    right = [per_mille({"x": a, "y": b}) for a, b in map(px, RIGHT)]
+    assert right[0]["x"] < x < right[2]["x"] and right[0]["y"] < y < right[2]["y"]
 
 
 def test_a_sideways_photo_is_flattened_and_squared_up():

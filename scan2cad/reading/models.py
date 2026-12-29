@@ -53,6 +53,10 @@ class Model:
     def to_pixels(self, answer: dict, w: int, h: int) -> dict:
         return answer
 
+    def from_pixels(self, x: float, y: float, w: int, h: int) -> tuple[float, float]:
+        """The opposite of to_pixels for one point: a prompt must name positions the way the model is to answer."""
+        return x, y
+
     def _call(self, image: bytes, prompt: str, schema: dict) -> tuple[dict, dict]:
         raise NotImplementedError
 
@@ -166,6 +170,9 @@ class Gemini(Model):
     def to_pixels(self, answer, w, h):
         return map_points(answer, lambda x, y: (x * w / 1000, y * h / 1000))
 
+    def from_pixels(self, x, y, w, h):
+        return x * 1000 / w, y * 1000 / h
+
     def _call(self, image, prompt, schema):
         from google import genai
         from google.genai import types
@@ -200,6 +207,9 @@ class Antigravity(Model):
         if self.name.startswith("claude"):
             return answer
         return map_points(answer, lambda x, y: (x * w / 1000, y * h / 1000))
+
+    def from_pixels(self, x, y, w, h):
+        return (x, y) if self.name.startswith("claude") else (x * 1000 / w, y * 1000 / h)
 
     def _call(self, image, prompt, schema):
         exe = shutil.which("agy") or shutil.which("agy", path=str(Path.home() / ".local" / "bin"))

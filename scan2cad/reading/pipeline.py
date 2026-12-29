@@ -55,22 +55,32 @@ def read_plan(sheet: sheets.Sheet, box, model: Model, title: str = "", scale_not
         v = sheets.view(sheet)
     instructions = prompts.PLAN.replace("{title}", f"It is titled: {title}" if title else "")
     image, prompt, best = v.image, instructions, None
+
+    def said(x: float, y: float) -> tuple[float, float]:
+        """A point of the view the way the model itself gives points."""
+        return model.from_pixels(x, y, *v.size)
+
+    def describe(x: float, y: float) -> tuple[float, float]:
+        return said(*v.from_sheet(x, y))
+
     for look in range(max(1, looks)):
         reading = model.ask(image, prompt, PLAN_SCHEMA, cache)
-        # Measured in full-resolution sheet pixels; problems are put into the model's own pixels below.
+        # Measured in full-resolution sheet pixels; problems name positions the way the model gives them.
         if flat:
             plan = measure(map_points(reading, v.to_sheet), sheet.gray, sheet.paper_mm_per_px, scale_note, title,
-                           describe=v.from_sheet)
+                           describe=describe)
             plan.sheet = sheet
         else:
-            plan = settle(map_points(reading, v.to_sheet), sheet, scale_note, title, describe=v.from_sheet)
+            plan = settle(map_points(reading, v.to_sheet), sheet, scale_note, title, describe=describe)
         if best is None or len(plan.problems) <= len(best.problems):
             best = plan
         if not plan.problems or look + 1 >= looks:
             break
         image = draw_reading(v.image, reading)
         prompt = (prompts.RETRY.replace("{problems}", "\n".join(f"- {p}" for p in plan.problems[:20]))
-                  .replace("{previous}", json.dumps(reading, ensure_ascii=False, separators=(",", ":")))
+                  .replace("{previous}", json.dumps(
+                      map_points(reading, lambda x, y: tuple(round(c, 1) for c in said(x, y))),
+                      ensure_ascii=False, separators=(",", ":")))
                   .replace("{instructions}", instructions))
     return best
 
