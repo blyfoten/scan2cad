@@ -36,12 +36,12 @@
   button:disabled { opacity: .5; cursor: default; }
   label.toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; }
   main { display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
-  #viewer { position: relative; overflow: hidden; background: var(--canvas); cursor: grab; }
+  #viewer { position: relative; overflow: hidden; background: var(--canvas); cursor: grab; touch-action: none; }
   #viewer.dragging { cursor: grabbing; }
   #viewer.calibrating { cursor: crosshair; }
   #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
   #stage img { display: block; user-select: none; -webkit-user-drag: none; }
-  #stage svg { position: absolute; left: 0; top: 0; overflow: visible; }
+  #stage svg { position: absolute; left: 0; top: 0; overflow: visible; user-select: none; -webkit-user-select: none; }
   #empty { position: absolute; inset: 24px; border: 2px dashed var(--line); border-radius: 16px; display: grid; place-items: center;
            text-align: center; color: var(--muted); background: var(--panel); }
   #empty.over { border-color: var(--accent); }
@@ -105,6 +105,9 @@
   .rooms { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; font-size: 13px; }
   .note { border-radius: 8px; padding: 8px 10px; margin: 6px 0; font-size: 13px; }
   .note.warn { background: var(--warn-bg); color: var(--warn-ink); }
+  .note.info { background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
+  #toast { position: absolute; left: 50%; bottom: 56px; transform: translateX(-50%); max-width: min(560px, calc(100% - 24px)); margin: 0;
+           box-shadow: 0 2px 10px rgba(0,0,0,.15); cursor: default; }
   .note.err { background: var(--err-bg); color: var(--err-ink); }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   input[type=number] { font: inherit; width: 110px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
@@ -153,14 +156,15 @@
     </div>
     <div id="busy"><div><div class="spinner"></div><div id="busytext">Reading the drawing…</div></div></div>
     <div id="editbar" class="hidden">
-      <button data-tool="pan" class="active" title="Pan and zoom">Pan</button>
+      <button data-tool="select" class="active" title="Click to select, drag what is selected; drag anywhere else to move the view (Esc)">Select</button>
       <button data-tool="wall" title="Click two points to add an ink-snapped wall">+ Wall</button>
       <button data-tool="opening" title="Click on a wall to add a door, window or sliding door">+ Opening</button>
       <button data-tool="fixture" title="Click near a wall to place a wardrobe, counter or stair">+ Fixture</button>
       <button data-tool="dim" title="Click two walls to lock an exact distance (mm) with the solver">Dim</button>
-      <button data-tool="delete" title="Click a wall to remove it">Delete</button>
+      <button data-tool="delete" title="Click a wall, door, window or fixture to remove it">Delete</button>
       <span id="toolopts" class="row small"></span>
       <button id="undobtn" disabled title="Undo last edit (Ctrl+Z)">Undo</button>
+      <button id="redobtn" disabled title="Do it again (Ctrl+Y)">Redo</button>
     </div>
     <div id="view3d" class="hidden">
       <details id="panel3d" open>
@@ -181,6 +185,7 @@
       </details>
       <div id="status3d"></div>
     </div>
+    <div id="toast" class="note hidden" role="status"></div>
     <button id="toggle3d" class="hidden">3D view</button>
     <div id="zoombar" class="hidden"><button id="zin">+</button><button id="zout">−</button><button id="zfit">Fit</button></div>
   </div>
@@ -207,7 +212,7 @@ let residualMode = false;
 let showAxes = false;
 let showMarks = false;  // the constraints layer
 let fixedSide = "start";
-let tool = "pan";         // "pan" | "wall" | "opening" | "fixture" | "dim" | "delete"
+let tool = "select";      // "select" | "wall" | "opening" | "fixture" | "dim" | "delete"
 let draft = null;         // in-progress interactive CAD click state
 let toolCfg = { thick: 95, exterior: false, openKind: "door", module: "ID-9M", fixKind: "wardrobe_row", fixCount: 4 };
 
@@ -266,6 +271,9 @@ function show(data, fresh) {
   $("editbar").classList.toggle("hidden", on3d);
   if (on3d) load3d(!fresh);
   $("undobtn").disabled = !data.can_undo;
+  $("redobtn").disabled = !data.can_redo;
+  if (fresh) { sel = null; blamed.clear(); $("toast").classList.add("hidden"); }
+  keepSelection();
   renderToolOpts();
   $("planpick").classList.toggle("hidden", !(data.plans?.length > 1));
   $("planpick").innerHTML = (data.plans || []).map(p => `<option value="${esc(p.id)}" ${p.id === data.id ? "selected" : ""}>${esc(p.title)}</option>`).join("");
@@ -482,6 +490,7 @@ function draw() {
       if (w) el("line", { x1: w.a[0], y1: w.a[1], x2: w.b[0], y2: w.b[1], stroke: "var(--accent)", "stroke-width": 4 / view.k }, g);
     }
   }
+  drawEdit();
 }
 
 function fmtScale(s) { return s.toFixed(s < 1 ? 4 : 3); }
@@ -495,6 +504,7 @@ function renderSide() {
     : j.ai.ok ? `Used. <span class="muted">${esc(j.ai.drawing_type || "")}${j.ai.notes ? " · " + esc(j.ai.notes) : ""}</span>`
     : `<span class="muted">Unavailable: ${esc(j.ai.error || "unknown error")}. Conversion ran with local OCR only.</span>`;
   $("side").innerHTML = `
+    <section id="selpanel"></section>
     <section>
       <h3>Download</h3>
       <div class="row">
@@ -664,6 +674,7 @@ function renderSide() {
         ${Object.entries(j.timings).map(([k, v]) => `${k} ${v}s`).join(", ")}</div>
     </section>`;
 
+  renderSelection();
   $("dlvis").onchange = updateDownloadLink;
   updateDownloadLink();
   $("agentbtn").onclick = startAgent;
@@ -840,25 +851,24 @@ window.addEventListener("resize", () => job && fit());
 function setTool(t) {
   tool = t;
   draft = null;
-  if (t !== "pan" && calib) { calib = null; viewer.classList.remove("calibrating"); renderSide(); }
-  viewer.classList.toggle("editing", t !== "pan");
+  if (t !== "select" && calib) { calib = null; viewer.classList.remove("calibrating"); renderSide(); }
+  viewer.classList.toggle("editing", t !== "select");
   $("editbar").querySelectorAll("button[data-tool]").forEach(b => b.classList.toggle("active", b.dataset.tool === t));
   renderToolOpts();
   draw();
 }
 $("editbar").querySelectorAll("button[data-tool]").forEach(b => b.onclick = () => setTool(b.dataset.tool));
-$("undobtn").onclick = async () => {
-  if (!job || !job.can_undo) return;
-  busy(true, "Undoing edit…");
-  try {
-    const r = await fetch(`/api/jobs/${job.id}/undo`, { method: "POST" });
-    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
-    show(await r.json(), false);
-  } catch (err) { busy(false); alert(err.message); }
-};
+$("undobtn").onclick = () => job?.can_undo && send("undo", {}, "Undoing…");
+$("redobtn").onclick = () => job?.can_redo && send("redo", {}, "Redoing…");
 window.addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && job?.can_undo) { e.preventDefault(); $("undobtn").click(); }
-  if (e.key === "Escape") { draft = null; setTool("pan"); }
+  if (e.target.closest?.("input, select, textarea")) return;
+  const key = e.key.toLowerCase(), command = e.ctrlKey || e.metaKey;
+  if (command && key === "z" && !e.shiftKey) { e.preventDefault(); $("undobtn").click(); }
+  if (command && (key === "y" || key === "z" && e.shiftKey)) { e.preventDefault(); $("redobtn").click(); }
+  if (e.key === "Escape") {
+    if (grip) gripCancel();
+    else { select(null); setTool("select"); }
+  }
 });
 
 function renderToolOpts() {
@@ -904,43 +914,23 @@ function nearestWall(p) {
   return best;
 }
 
-async function runEdit(actions) {
-  if (!job) return;
-  busy(true, "Updating scene & solving constraints…");
-  try {
-    const r = await fetch(`/api/jobs/${job.id}/edit`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ actions }),
-    });
-    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
-    draft = null;
-    const out = await r.json();
-    show(out, false);
-    const refused = (out.edit_notes || []).filter(n => n.includes("NOT done"));
-    if (refused.length) alert(refused.join("\n"));
-  } catch (err) { busy(false); alert(err.message); }
-}
-
-async function runDatumEdit(payload) {
-  if (!job) return;
-  busy(true, "Re-solving parametric datum constraints…");
-  try {
-    const r = await fetch(`/api/jobs/${job.id}/datum/edit`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
-    });
-    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
-    show(await r.json(), false);
-  } catch (err) { busy(false); alert(err.message); }
-}
-
 let drag = null;
+function pagePoint(e) {
+  const r = viewer.getBoundingClientRect();
+  return [(e.clientX - r.left - view.x) / view.k, (e.clientY - r.top - view.y) / view.k];
+}
+viewer.addEventListener("pointercancel", () => { drag = null; viewer.classList.remove("dragging"); if (grip && !working) gripCancel(); });
 viewer.addEventListener("pointerdown", (e) => {
   if (!job || on3d || e.target.closest("#zoombar, #editbar, #toggle3d")) return;
-  drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false };
+  if (!$("stage").contains(e.target) && e.target !== viewer) return;
+  document.activeElement?.blur?.();  // so that the Delete and arrow keys reach the drawing
+  if (!gripStart(pagePoint(e), e)) drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false };
   viewer.setPointerCapture(e.pointerId);
 });
 viewer.addEventListener("pointermove", (e) => {
-  const r = viewer.getBoundingClientRect();
-  const p = [(e.clientX - r.left - view.x) / view.k, (e.clientY - r.top - view.y) / view.k];
+  if (!job || working) return;
+  const p = pagePoint(e);
+  if (grip) return gripMove(p, e);
   if (tool === "wall" && draft?.p1) {
     // Ortho preview snap when near horizontal or vertical.
     const dx = Math.abs(p[0] - draft.p1[0]), dy = Math.abs(p[1] - draft.p1[1]);
@@ -953,17 +943,18 @@ viewer.addEventListener("pointermove", (e) => {
   if (drag.moved) { view.x = drag.vx + dx; view.y = drag.vy + dy; apply(); }
 });
 viewer.addEventListener("pointerup", (e) => {
+  if (grip) return working || gripEnd();
   const d = drag; drag = null; viewer.classList.remove("dragging");
   if (!d || d.moved) return;
-  const r = viewer.getBoundingClientRect();
-  const p = [(e.clientX - r.left - view.x) / view.k, (e.clientY - r.top - view.y) / view.k];
+  const p = pagePoint(e);
   if (calib) {
     if (!calib.p1 || calib.p2) { calib = { p1: p }; } else { calib.p2 = p; }
     draw(); renderSide();
     return;
   }
-  const mark = tool === "pan" && markAt(p);
+  const mark = tool === "select" && markAt(p);
   if (mark) return changeDimension(mark);
+  if (tool === "select") return select(hit(toMm(p)));
   if (tool === "wall") {
     if (!draft?.p1) { draft = { p1: p, cur: p }; draw(); }
     else {
@@ -976,14 +967,14 @@ viewer.addEventListener("pointerup", (e) => {
   } else if (tool === "fixture") {
     runEdit([{ op: "place_fixture", kind: toolCfg.fixKind, x: p[0], y: p[1], count: toolCfg.fixCount, length_mm: 1800, depth_mm: 600 }]);
   } else if (tool === "delete") {
-    const w = nearestWall(p);
-    if (w) runEdit([{ op: "remove_walls", ids: [w.id] }]);
+    const found = hit(toMm(p));
+    if (found && found.type !== "room") runEdit([removal(found)]);
   } else if (tool === "dim") {
     const w = nearestWall(p);
     if (!w) return;
     if (!draft?.wallA) { draft = { wallA: w.id }; renderToolOpts(); draw(); }
     else if (draft.wallA !== w.id) {
-      const val = prompt(`Exact distance (mm) between ${draft.wallA} and ${w.id} (center-to-center):`, "3000");
+      const val = prompt(`Exact distance (mm) between ${draft.wallA} and ${w.id} (center-to-center):`, centresApart(draft.wallA, w.id));
       const mm = val ? +val : 0;
       if (mm > 0) runEdit([{ op: "add_constraint", kind: "distance", wall_a: draft.wallA, face_a: "center", wall_b: w.id, face_b: "center", mm }]);
       else { draft = null; renderToolOpts(); draw(); }
@@ -1086,5 +1077,6 @@ fetch("/api/status").then(r => r.json()).then(s => {
   if (job) renderSide();
 }).catch(() => {});
 </script>
+<script src="/static/edit.js"></script>
 </body>
 </html>

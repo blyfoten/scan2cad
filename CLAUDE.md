@@ -127,15 +127,20 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
   tracer's `renderSample()` every frame, also while it compiles, or it never gets ready. Its libraries are a committed bundle, see
   `web/vendor/README.md`. To see it in headless Chrome, start it with
   `--enable-unsafe-webgpu --enable-features=Vulkan --use-angle=vulkan`; the tests cover the model, not the picture.
+- `web/static/edit.js` is editing by hand: select, drag, type a distance. It works in mm on `items` from `summary()` and sends the same actions
+  as the agent to `/edit`. `constrain.move_wall()` is for a wall moved by a person: all other walls stay and printed dimensions follow,
+  while the agent's `move_wall` is held by them. Wall ids are the same before and after `_take_over()`.
+- The first hand edit of a traced drawing turns it into a direct plan (`_take_over()` in `web/app.py`): fully constrained, `Job.prep = None`, no
+  tracing again. Undo and Redo restore a whole `Snapshot`, so they also bring the traced state back.
 - `agent.py` lets a model correct either kind. `Session.for_plan(res)` gives it a copy of a direct plan, with its own
   prompt and tools (`PLAN_SYSTEM`, `PLAN_EDITS`, `PLAN_TOOLS`). A saved plan opened without its picture can't be corrected.
-- `scene.py` and `solver.py` are the older scene graph. Wall and opening edits on traced drawings still go through it and are then
+- `scene.py` and `solver.py` are the older scene graph. The agent's wall and opening edits on traced drawings still go through it and are then
   lifted into a new `DatumModel`; `carry_over()` moves constraints and dividers across. Datum edits
   (`DATUM_EDIT_OPS`) must not be followed by `recompute_rooms()`, which would overwrite solved positions.
 - Tolerances are in mm or derived from scale, never tuned to one drawing. Swedish, metric and imperial
   conventions live in `PROFILES` and `cad/standards/*.yaml`.
 
-Next steps: edit traced drawings directly on the `DatumModel` too and drop `scene.py`, drag axes and dimensions in the web app, remove the first pipeline (ask the owner first).
+Next steps: let the agent edit traced drawings directly on the `DatumModel` too and drop `scene.py`, remove the first pipeline (ask the owner first).
 
 Never commit real drawings: this repository is public and they can show private people's names and addresses.
 
