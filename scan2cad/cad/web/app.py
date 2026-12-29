@@ -8,13 +8,16 @@ from __future__ import annotations
 import io
 import math
 import os
+import re
 import tempfile
 import threading
+import time
 import uuid
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 import cv2
 import uvicorn
@@ -44,13 +47,14 @@ from scan2cad.cad.plan_edit import EditError, as_scene
 from scan2cad.cad.residual import compute_residual
 from scan2cad.cad.plan import wall_solids
 from scan2cad.cad.scene import Fixture, Scene
+from scan2cad.cad.web import saved
 from scan2cad.reading import models as readers
 from scan2cad.reading.pipeline import read_sheet
 from scan2cad.reading.sheet import page_count
 from scan2cad.reading.to_cad import to_result
 
 STATIC = Path(__file__).parent / "static"
-MAX_JOBS = 20
+MAX_JOBS = 20  # open at the same time; the others are only on disk
 
 app = FastAPI(title="scan2cad")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -89,6 +93,18 @@ class Job:
     agent: dict | None = None  # {"running", "events", "summary", "quality", "cost_usd"}
     history: list[Snapshot] = field(default_factory=list)  # for Undo
     future: list[Snapshot] = field(default_factory=list)  # for Redo
+    name: str = ""  # what the user calls it; downloads are named after it
+    changed: float = 0.0  # when, in seconds since 1970
+    save_error: str | None = None  # why the last change is not on disk
+
+    def __post_init__(self) -> None:
+        self.name = self.name or _plain_name(self.filename)
+
+
+def _plain_name(filename: str) -> str:
+    """The name of a file without its folder and ending."""
+    name = Path(filename).name
+    return re.sub(r"(\.d2c)?\.(pdf|png|jpe?g|tiff?|bmp|webp|gif|heic|json)$", "", name, flags=re.I) or name or "Drawing"
 
 
 JOBS: dict[str, Job] = {}
@@ -98,17 +114,79 @@ LOCK = threading.Lock()
 def _store(job: Job) -> str:
     jid = uuid.uuid4().hex[:12]
     with LOCK:
-        JOBS[jid] = job
-        while len(JOBS) > MAX_JOBS:
-            JOBS.pop(next(iter(JOBS)))
+        _keep_open(jid, job)
+    _save(jid, job, new=True)
     return jid
 
 
+def _keep_open(jid: str, job: Job) -> None:
+    """Put a job last in line to be closed, and close the first ones when there are too many. Call it with LOCK held."""
+    JOBS.pop(jid, None)
+    JOBS[jid] = job
+    for old in list(JOBS)[:-1]:
+        if len(JOBS) <= MAX_JOBS:
+            break
+        if not (JOBS[old].agent and JOBS[old].agent["running"]):
+            del JOBS[old]
+
+
+def _facts(job: Job) -> dict:
+    return {"name": job.name, "filename": job.filename, "title": job.title, "siblings": job.siblings, "page": job.opts.page,
+            "changed": job.changed, "opened": time.time()}
+
+
+def _save(jid: str, job: Job, new: bool = False) -> None:
+    """Write the plan to disk, after every change. The work goes on if that fails; the page then says so."""
+    job.changed = time.time()
+    try:
+        if job.prep is None:
+            res, first = job.result, job.original or job.result.datum
+        else:  # a traced drawing is saved as the plan it becomes with the first edit by hand
+            copy = Snapshot.of(job)
+            as_plan = Job(job.filename, copy.prep, copy.opts, copy.result)
+            _take_over(as_plan)
+            res, first = as_plan.result, as_plan.original
+        saved.write(jid, _facts(job), res, first, new)
+        job.save_error = None
+    except Exception as e:
+        job.save_error = f"{type(e).__name__}: {e}"
+
+
 def _job(jid: str) -> Job:
-    job = JOBS.get(jid)
-    if job is None:
-        raise HTTPException(404, "Unknown or expired job; upload the drawing again.")
+    """An open drawing, or one opened again from disk."""
+    with LOCK:
+        job = JOBS.get(jid)
+        if job is None:
+            if not saved.exists(jid):
+                raise HTTPException(404, "This drawing is not here any more. Upload it again.")
+            try:
+                facts, res, first = saved.read(jid)
+            except Exception as e:
+                raise HTTPException(422, f"This saved drawing could not be opened: {type(e).__name__}: {e}")
+            job = Job(facts["filename"], None, Options(use_ai=False, page=facts.get("page", 0)), res, original=first, title=facts.get("title", ""),
+                      siblings=facts.get("siblings", []), name=facts["name"], changed=facts["changed"])
+        _keep_open(jid, job)
     return job
+
+
+def _plans(job: Job) -> list[dict]:
+    """The plans on the same sheet that still exist."""
+    found = []
+    for i, s in enumerate(job.siblings, 1):
+        open_one = JOBS.get(s)
+        try:
+            title = open_one.title if open_one else saved.meta(s).get("title")
+        except (OSError, ValueError):
+            continue
+        found.append({"id": s, "title": title or f"Plan {i}"})
+    return found
+
+
+def _attachment(name: str) -> dict:
+    """The header that names a download, whatever letters the name has."""
+    name = re.sub(r'[\x00-\x1f/\\:*?"<>|]+', "_", name)
+    plain = name.encode("ascii", "replace").decode().replace("?", "_")
+    return {"Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name)}"}
 
 
 def _r(v: float) -> float:
@@ -297,9 +375,11 @@ def summary(jid: str, job: Job) -> dict:
     return {
         "id": jid,
         "filename": job.filename,
+        "name": job.name,
+        "save_error": job.save_error,
         "traced": job.prep is not None,
         "agent_blocked": _agent_blocked(job),
-        "plans": [{"id": s, "title": JOBS[s].title or f"Plan {i}"} for i, s in enumerate(job.siblings, 1) if s in JOBS],
+        "plans": _plans(job),
         "width": W,
         "height": H,
         "pages": res.page.pages,
@@ -391,7 +471,7 @@ def _open_saved(data: bytes, filename: str) -> dict:
         res = result_from_datum(dm)
     except Exception as e:
         raise HTTPException(422, f"This is not a saved plan (.d2c.json) that can be opened: {type(e).__name__}: {e}")
-    name = Path(filename).name.removesuffix(".json").removesuffix(".d2c")  # so exports are not named x.d2c.d2c.json
+    name = _plain_name(filename)
     job = Job(name, None, Options(use_ai=False), res, original=deepcopy(res.datum))
     return summary(_store(job), job)
 
@@ -409,14 +489,18 @@ def _read_with_ai(data: bytes, filename: str, page: int, reader: str) -> dict:
         kinds = ", ".join(sorted({d["kind"].replace("_", " ") for d in reading.drawings})) or "nothing"
         raise HTTPException(422, "; ".join(reading.failures) or f"No floor plan on this sheet. It shows: {kinds}.")
     jobs = []
-    for plan in reading.plans:
+    for i, plan in enumerate(reading.plans, 1):
         res = to_result(plan, filename)
         res.page.pages = pages
         res.warnings += reading.failures
         jobs.append(Job(filename, None, Options(page=page), res, original=deepcopy(res.datum), title=plan.title))
+        if len(reading.plans) > 1:
+            jobs[-1].name += f" - {plan.title or f'Plan {i}'}"
     ids = [_store(j) for j in jobs]
-    for j in jobs:
-        j.siblings = ids if len(ids) > 1 else []
+    if len(ids) > 1:
+        for jid, j in zip(ids, jobs):
+            j.siblings = ids
+            _save(jid, j)
     return summary(ids[0], jobs[0])
 
 
@@ -443,6 +527,7 @@ async def calibrate(jid: str, cal: Calibration):
             tr.scale_source = "user"
             job.result.scale.source, job.result.scale.confidence = "user", 1.0
             sync_from_datum(job.result)
+            _save(jid, job)
 
         await run_in_threadpool(rescale)
         return summary(jid, job)
@@ -451,6 +536,7 @@ async def calibrate(jid: str, cal: Calibration):
     _push_history(job)
     job.result = await run_in_threadpool(analyze_prepared, job.prep, opts)
     job.opts = opts
+    await run_in_threadpool(_save, jid, job)
     return summary(jid, job)
 
 
@@ -463,17 +549,88 @@ async def reset_scale(jid: str):
         pages = job.result.page.pages
         job.result = await run_in_threadpool(result_from_datum, deepcopy(job.original), job.result.page.gray)
         job.result.page.pages = pages
+        await run_in_threadpool(_save, jid, job)
         return summary(jid, job)
     opts = Options(use_ai=job.opts.use_ai, page=job.opts.page, params=job.opts.params)
     _push_history(job)
     job.result = await run_in_threadpool(analyze_prepared, job.prep, opts)
     job.opts = opts
+    await run_in_threadpool(_save, jid, job)
     return summary(jid, job)
 
 
 @app.get("/api/jobs/{jid}")
 def get_job(jid: str):
     return summary(jid, _job(jid))
+
+
+@app.get("/api/drawings")
+def drawings():
+    """The saved drawings, the last used first."""
+    return {"drawings": saved.recent()}
+
+
+@app.get("/api/drawings/{jid}/thumb.png")
+def drawing_thumb(jid: str):
+    if not saved.exists(jid):
+        raise HTTPException(404, "No such drawing.")
+    return FileResponse(saved.folder(jid) / "thumb.png", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/drawings/{jid}/open")
+def open_drawing(jid: str):
+    """Open a saved drawing and put it first in the list."""
+    job = _job(jid)
+    try:
+        saved.write_meta(jid, {**saved.meta(jid), "opened": time.time()})
+    except (OSError, ValueError):
+        pass  # only its place in the list
+    return summary(jid, job)
+
+
+class Name(BaseModel):
+    name: str
+
+
+@app.post("/api/drawings/{jid}/rename")
+def rename_drawing(jid: str, req: Name):
+    name = " ".join(req.name.split())[:120]
+    if not name:
+        raise HTTPException(400, "Give the drawing a name.")
+    job = _job(jid)
+    try:
+        saved.write_meta(jid, {**saved.meta(jid), "name": name})
+    except (OSError, ValueError) as e:
+        raise HTTPException(500, f"The name could not be saved: {e}")
+    job.name = name
+    return {"id": jid, "name": name}
+
+
+@app.post("/api/drawings/{jid}/copy")
+def copy_drawing(jid: str, req: Name):
+    """Save the plan as it is now under another name, and go on with the copy."""
+    name = " ".join(req.name.split())[:120]
+    if not name:
+        raise HTTPException(400, "Give the copy a name.")
+    job = _job(jid)
+    _not_while_agent_works(job)
+    was = Snapshot.of(job)
+    copy = Job(job.filename, was.prep, was.opts, was.result, original=deepcopy(was.original), name=name)
+    return summary(_store(copy), copy)
+
+
+@app.delete("/api/drawings/{jid}")
+def delete_drawing(jid: str):
+    with LOCK:
+        job = JOBS.get(jid)
+        if job:
+            _not_while_agent_works(job)
+        elif not saved.exists(jid):
+            raise HTTPException(404, "No such drawing.")
+        JOBS.pop(jid, None)
+        if saved.exists(jid):
+            saved.delete(jid)
+    return {"deleted": jid}
 
 
 def _agent_thread(jid: str, job: Job, backend: str) -> None:
@@ -525,6 +682,7 @@ def _agent_thread(jid: str, job: Job, backend: str) -> None:
         was = before.result
         if job.result is not was and (job.prep is not None or job.result.datum.to_dict(False) != was.datum.to_dict(False)):
             _push_history(job, before)  # one Undo takes back the whole run
+            _save(jid, job)
         fb = session and (session.feedback.dir if session.feedback else getattr(session, "feedback_dir", None))
         state["feedback_dir"] = str(fb) if fb else None
         state["running"] = False
@@ -632,6 +790,7 @@ async def edit_job(jid: str, req: EditRequest):
             was.back(job)
         else:
             _push_history(job, was)
+            _save(jid, job)
         return notes
 
     notes = await run_in_threadpool(_run)
@@ -762,6 +921,7 @@ async def datum_edit(jid: str, req: DatumEditRequest):
         raise HTTPException(400, f"Unknown datum edit op '{op}'.")
 
     note = await run_in_threadpool(_run)
+    await run_in_threadpool(_save, jid, job)
     out = summary(jid, job)
     out["datum_note"] = note
     return out
@@ -777,6 +937,7 @@ async def _step(jid: str, name: Literal["undo", "redo"]) -> dict:
     def _run():
         give.append(Snapshot.of(job))
         take.pop().back(job)
+        _save(jid, job)
 
     await run_in_threadpool(_run)
     return summary(jid, job)
@@ -843,9 +1004,8 @@ def drawing(jid: str, fmt: Literal["dxf", "dwg"], layers: str | None = None):
         data = tmp.read_bytes()
     finally:
         tmp.unlink(missing_ok=True)
-    name = Path(job.filename).stem + f".{fmt}"
     return StreamingResponse(io.BytesIO(data), media_type="application/dxf" if fmt == "dxf" else "image/vnd.dwg",
-                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+                             headers=_attachment(f"{job.name}.{fmt}"))
 
 
 @app.get("/api/jobs/{jid}/scene.d2c.json")
@@ -855,9 +1015,8 @@ def datum_json(jid: str):
     res = job.result
     dm = res.datum if res.datum is not None else build_datum_model(res, filename=job.filename, extract_chains=True)
     data = dm.to_json(indent=2).encode("utf-8")
-    name = Path(job.filename).stem + ".d2c.json"
     return StreamingResponse(io.BytesIO(data), media_type="application/json",
-                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+                             headers=_attachment(f"{job.name}.d2c.json"))
 
 
 @app.get("/api/jobs/{jid}/model3d")

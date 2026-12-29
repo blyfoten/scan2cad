@@ -14,5 +14,10 @@ services:
     mem_limit: 2500m
     tmpfs:
       - /tmp
+    volumes:
+      - drawings:/data
     ports:
       - "${SCAN2CAD_BIND:-127.0.0.1}:${SCAN2CAD_PORT:-8765}:8765"
+# Saved drawings. They stay when the app is rebuilt; only `docker compose down -v` deletes them.
+volumes:
+  drawings:

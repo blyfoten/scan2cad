@@ -29,6 +29,7 @@
   header h1 { font-size: 16px; margin: 0; letter-spacing: .2px; }
   header h1 span { color: var(--accent); }
   header .spacer { flex: 1; }
+  header select { max-width: 100%; }
   button, .btn { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px;
                  padding: 6px 12px; cursor: pointer; }
   button:hover, .btn:hover { border-color: var(--muted); }
@@ -42,9 +43,24 @@
   #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
   #stage img { display: block; user-select: none; -webkit-user-drag: none; }
   #stage svg { position: absolute; left: 0; top: 0; overflow: visible; user-select: none; -webkit-user-select: none; }
-  #empty { position: absolute; inset: 24px; border: 2px dashed var(--line); border-radius: 16px; display: grid; place-items: center;
-           text-align: center; color: var(--muted); background: var(--panel); }
-  #empty.over { border-color: var(--accent); }
+  #empty { position: absolute; inset: 0; z-index: 5; overflow-y: auto; padding: 24px; display: flex; flex-direction: column; gap: 24px;
+           color: var(--muted); background: var(--canvas); cursor: default; touch-action: auto; }
+  #dropzone { flex: 1 0 auto; border: 2px dashed var(--line); border-radius: 16px; padding: 28px 16px; display: grid; place-items: center;
+              text-align: center; background: var(--panel); }
+  #empty.some #dropzone { flex: none; }
+  #empty.over #dropzone { border-color: var(--accent); }
+  #cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; }
+  .card { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .card:hover { border-color: var(--muted); }
+  .card .face { border: 0; border-radius: 0; background: none; padding: 0; text-align: left; flex: 1; }
+  .card .face:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .card img { display: block; width: 100%; height: 140px; object-fit: contain; background: #fff; }
+  .card .about { padding: 8px 12px 4px; }
+  .card .about b { display: block; color: var(--ink); overflow-wrap: anywhere; }
+  .card .row { padding: 4px 8px 8px; gap: 4px; }
+  .card .row button { padding: 2px 8px; font-size: 12px; border-color: transparent; color: var(--muted); }
+  .card .row button:hover { border-color: var(--line); color: var(--ink); }
+  #fname { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #empty h2 { color: var(--ink); font-size: 20px; margin: 0 0 6px; }
   #busy { position: absolute; inset: 0; display: none; place-items: center; background: color-mix(in srgb, var(--canvas) 80%, transparent); }
   #busy.on { display: grid; }
@@ -121,10 +137,12 @@
   ol.agentlog li.err { color: var(--err-ink); }
   .hidden { display: none !important; }
   @media (prefers-color-scheme: dark) {
-    #stage img { filter: invert(1) hue-rotate(180deg); }  /* white paper becomes dark, ink stays readable */
+    #stage img, .card img { filter: invert(1) hue-rotate(180deg); }  /* white paper becomes dark, ink stays readable */
   }
   @media (max-width: 820px) {
-    main { grid-template-columns: 1fr; grid-template-rows: 60vh auto; }
+    header { flex-wrap: wrap; gap: 8px; }
+    body, main { grid-template-columns: minmax(0, 1fr); }
+    main { grid-template-rows: 60vh auto; }
     aside { border-left: 0; border-top: 1px solid var(--line); }
   }
 </style>
@@ -133,6 +151,7 @@
 <header>
   <h1>scan<span>2</span>cad</h1>
   <button class="primary" id="open">Open drawing…</button>
+  <button id="home" title="The drawings you have worked on">Recent drawings</button>
   <input type="file" id="file" accept=".pdf,image/*,.json" hidden>
   <select id="reader" title="How to turn the drawing into a plan"><option value="">Trace lines on this computer</option></select>
   <label class="toggle" id="useairow" title="Let Claude read the sheet (scale note, overall dimensions, room names)">
@@ -141,17 +160,27 @@
   <select id="planpick" class="hidden" title="Plans found on this sheet"></select>
   <div class="spacer"></div>
   <a class="btn small" href="/plan" target="_blank" style="text-decoration:none" title="Open the Parametric Datum CAD Architecture Plan">Plan</a>
-  <span id="fname" class="muted small"></span>
+  <span id="savestate" class="muted small" role="status"></span>
+  <button id="fname" class="small hidden" title="Rename this drawing"></button>
 </header>
 <main>
   <div id="viewer">
     <div id="stage"><img id="img" alt=""><svg id="svg"></svg></div>
     <div id="empty">
-      <div>
-        <h2>Drop a floor plan here</h2>
-        <div>PDF, JPG, PNG or TIFF: scans, phone photos or printed-to-PDF drawings. Or a plan saved earlier (.d2c.json).</div>
-        <div class="small" style="margin-top:10px">Reading with AI sends the drawing to the model chosen above. Tracing runs on this computer, except for the optional AI assist.</div>
-        <div style="margin-top:16px"><button class="primary" id="open2">Choose file…</button></div>
+      <div id="dropzone">
+        <div>
+          <h2>Drop a floor plan here</h2>
+          <div>PDF, JPG, PNG or TIFF: scans, phone photos or printed-to-PDF drawings. Or a plan you downloaded earlier (.d2c.json).</div>
+          <div class="small" style="margin-top:10px">Reading with AI sends the drawing to the model chosen above. Tracing runs on this computer, except for the optional AI assist.</div>
+          <div class="row" style="margin-top:16px; justify-content:center"><button class="primary" id="open2">Choose file…</button>
+            <button id="back" class="hidden">Back to the drawing</button></div>
+        </div>
+      </div>
+      <div id="homeerr" class="note err hidden" role="alert"></div>
+      <div id="recent" class="hidden">
+        <h2>Recent drawings</h2>
+        <div class="small" style="margin-bottom:12px">Every drawing and every change is saved automatically.</div>
+        <div id="cards"></div>
       </div>
     </div>
     <div id="busy"><div><div class="spinner"></div><div id="busytext">Reading the drawing…</div></div></div>
@@ -226,7 +255,8 @@ viewer.addEventListener("drop", (e) => e.dataTransfer.files[0] && upload(e.dataT
 
 let lastFile = null;
 async function upload(file) {
-  lastFile = file;
+  const mine = ++opening;
+  if (on3d) close3d();
   clearTimeout(agentTimer);
   agentState = { running: false, events: [], version: 0 };
   const fd = new FormData();
@@ -235,24 +265,148 @@ async function upload(file) {
   const saved = file.name.toLowerCase().endsWith(".json");
   fd.append("reader", saved ? "" : $("reader").value);
   fd.append("page", Math.max(0, (+$("page").value || 1) - 1));
-  $("fname").textContent = file.name;
   busy(true, saved ? "Opening the plan…" : $("reader").value ? "The AI is reading the drawing. This takes one to several minutes…" : $("useai").checked ? "Reading the drawing (OCR and AI)…" : "Reading the drawing…");
   try {
     const r = await fetch("/api/convert", { method: "POST", body: fd });
     if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
-    show(await r.json(), true);
+    const data = await r.json();
+    if (mine !== opening) return atHome() && showHome();  // another drawing was opened meanwhile; this one is in the list
+    lastFile = file;
+    show(data, true);
   } catch (err) {
+    if (mine !== opening) return;
     busy(false);
     renderError(err.message);
   }
 }
 $("reader").onchange = () => $("useairow").classList.toggle("hidden", !!$("reader").value);
-$("planpick").onchange = async (e) => {
-  const r = await fetch(`/api/jobs/${e.target.value}`);
-  if (r.ok) show(await r.json(), true);
-  else renderError((await r.json()).detail || r.statusText);
-};
+$("planpick").onchange = (e) => openSaved(e.target.value, true);
 $("page").onchange = () => lastFile && upload(lastFile);
+
+// ---------- saved drawings ----------
+const atHome = () => !$("empty").classList.contains("hidden");
+
+async function ask(url, method = "GET", body = null) {
+  const r = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body && JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : r.statusText || "The server did not answer.");
+  return data;
+}
+
+function homeError(text) {
+  $("homeerr").textContent = text || "";
+  $("homeerr").classList.toggle("hidden", !text);
+}
+
+async function showHome(error) {
+  if (working) return;
+  if (on3d) close3d();
+  $("empty").classList.remove("hidden");
+  $("back").classList.toggle("hidden", !job);
+  homeError(error);
+  try {
+    listDrawings((await ask("/api/drawings")).drawings);
+  } catch (err) {
+    homeError(`The saved drawings could not be listed: ${err.message}`);
+  }
+}
+
+function when(seconds) {
+  const d = new Date(seconds * 1000), time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? `today ${time}` : `${d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })} ${time}`;
+}
+
+function listDrawings(list) {
+  $("recent").classList.toggle("hidden", !list.length);
+  $("empty").classList.toggle("some", !!list.length);
+  $("cards").innerHTML = list.map(d => `
+    <div class="card" data-id="${esc(d.id)}">
+      <button class="face" data-do="open"><img src="/api/drawings/${esc(d.id)}/thumb.png?t=${d.changed}" alt="" loading="lazy">
+        <div class="about"><b>${esc(d.name)}</b><span class="small muted">Changed ${esc(when(d.changed))} · ${d.rooms} room${d.rooms === 1 ? "" : "s"}</span></div></button>
+      <div class="row"><button data-do="rename">Rename</button><button data-do="delete">Delete</button></div>
+    </div>`).join("");
+  $("cards").querySelectorAll("[data-do]").forEach(b => b.onclick = async () => {
+    const d = list.find(x => x.id === b.closest(".card").dataset.id);
+    try {
+      if (b.dataset.do === "open") return openSaved(d.id);
+      if (b.dataset.do === "rename" && !await rename(d.id, d.name)) return;
+      if (b.dataset.do === "delete") {
+        if (!confirm(`Delete "${d.name}"? This can't be undone.`)) return;
+        await ask(`/api/drawings/${d.id}`, "DELETE");
+        if (job?.id === d.id) leave();
+      }
+      showHome();
+    } catch (err) { homeError(err.message); }
+  });
+}
+
+// The open drawing is gone: nothing of it may stay on the page.
+function leave() {
+  clearTimeout(agentTimer);
+  job = lastFile = null;
+  sel = null;
+  $("svg").innerHTML = "";
+  $("img").removeAttribute("src");
+  for (const id of ["editbar", "zoombar", "toggle3d", "planpick", "pagepick", "fname"]) $(id).classList.add("hidden");
+  $("savestate").textContent = "";
+  $("side").innerHTML = `<section><h3>Get started</h3><div class="muted">Open a drawing to convert it.</div></section>`;
+  history.replaceState(null, "", location.pathname);
+}
+
+let opening = 0;
+async function openSaved(id, sameSheet) {
+  if (working) return;
+  const mine = ++opening;
+  clearTimeout(agentTimer);
+  if (on3d) close3d();
+  busy(true, "Opening the drawing…");
+  try {
+    const data = await ask(`/api/drawings/${id}/open`, "POST");
+    if (mine !== opening) return;
+    if (!sameSheet) lastFile = null;
+    agentState = { running: false, events: [], version: 0 };
+    calib = draft = null;
+    viewer.classList.remove("calibrating");
+    show(data, true);
+    pollAgent();  // brings back the log, and follows an agent that is still working
+  } catch (err) {
+    if (mine !== opening) return;
+    busy(false);
+    showHome(err.message);
+  }
+}
+
+async function rename(id, now) {
+  const name = prompt("Name of the drawing:", now);
+  if (!name?.trim() || name.trim() === now) return false;
+  const done = await ask(`/api/drawings/${id}/rename`, "POST", { name });
+  if (job?.id === id) { job.name = done.name; showName(); }
+  return true;
+}
+
+async function saveCopy() {
+  const name = prompt("Name of the copy. You go on working in the copy, and this drawing stays as it is now:", `${job.name} (copy)`);
+  if (!name?.trim()) return;
+  try {
+    const data = await ask(`/api/drawings/${job.id}/copy`, "POST", { name });
+    clearTimeout(agentTimer);
+    agentState = { running: false, events: [], version: 0 };
+    show(data, true);
+  } catch (err) { alert(err.message); }
+}
+
+function showName() {
+  document.title = `${job.name} · scan2cad`;
+  $("fname").textContent = job.name;
+  $("fname").classList.remove("hidden");
+  $("savestate").textContent = job.save_error ? "⚠ Not saved" : "Saved";
+  $("savestate").title = job.save_error || "Every change is saved automatically";
+}
+
+$("home").onclick = () => atHome() && job ? $("empty").classList.add("hidden") : showHome();
+$("back").onclick = () => $("empty").classList.add("hidden");
+$("fname").onclick = () => rename(job.id, job.name).catch(err => alert(err.message));
+window.addEventListener("hashchange", () => { const id = location.hash.slice(1); if (id && id !== job?.id) openSaved(id); });
 
 function busy(on, text) {
   $("busy").classList.toggle("on", on);
@@ -263,8 +417,12 @@ function busy(on, text) {
 
 // ---------- rendering ----------
 function show(data, fresh) {
+  if (!fresh && job?.id !== data.id) return;  // a late answer about a drawing that is no longer open
+  if (fresh) opening++;
   job = data;
-  $("empty").classList.add("hidden");
+  showName();
+  if (fresh) history.replaceState(null, "", "#" + data.id);
+  if (fresh) $("empty").classList.add("hidden");
   $("toggle3d").classList.toggle("hidden", !data.walls_meta.length);
   if (!data.walls_meta.length && on3d) close3d();
   $("zoombar").classList.toggle("hidden", on3d);
@@ -277,7 +435,7 @@ function show(data, fresh) {
   renderToolOpts();
   $("planpick").classList.toggle("hidden", !(data.plans?.length > 1));
   $("planpick").innerHTML = (data.plans || []).map(p => `<option value="${esc(p.id)}" ${p.id === data.id ? "selected" : ""}>${esc(p.title)}</option>`).join("");
-  $("pagepick").classList.toggle("hidden", data.pages <= 1);
+  $("pagepick").classList.toggle("hidden", data.pages <= 1 || !lastFile);
   const img = $("img");
   const done = () => { busy(false); if (fresh) fit(); draw(); renderSide(); };
   const imgUrl = residualMode ? `/api/jobs/${data.id}/residual.png?t=${Date.now()}` : `/api/jobs/${data.id}/image.png`;
@@ -505,8 +663,11 @@ function renderSide() {
     : `<span class="muted">Unavailable: ${esc(j.ai.error || "unknown error")}. Conversion ran with local OCR only.</span>`;
   $("side").innerHTML = `
     <section id="selpanel"></section>
+    ${j.save_error ? `<div class="note err">The last change could not be saved, so download the plan before you close this page. ${esc(j.save_error)}</div>` : ""}
     <section>
-      <h3>Download</h3>
+      <h3>Save and download</h3>
+      <div class="row" style="margin-bottom:10px"><button id="savecopy" title="Keep this drawing as it is now and go on in a copy">Save a copy…</button>
+        <span class="small muted">Changes are saved automatically.</span></div>
       <div class="row">
         <a class="btn primary" id="dl" href="/api/jobs/${j.id}/drawing.dxf">Download DXF</a>
         <a class="btn" id="dldwg" href="/api/jobs/${j.id}/drawing.dwg" style="text-decoration:none" title="AutoCAD 2000 format, opens in every later version">DWG</a>
@@ -675,6 +836,7 @@ function renderSide() {
     </section>`;
 
   renderSelection();
+  $("savecopy").onclick = saveCopy;
   $("dlvis").onchange = updateDownloadLink;
   updateDownloadLink();
   $("agentbtn").onclick = startAgent;
@@ -776,13 +938,17 @@ async function startAgent() {
 
 async function pollAgent() {
   clearTimeout(agentTimer);
-  const r = await fetch(`/api/jobs/${job.id}/agent?since=${agentState.events.length}`);
+  const id = job?.id;
+  if (!id) return;
+  const r = await fetch(`/api/jobs/${id}/agent?since=${agentState.events.length}`);
   if (!r.ok) return;
   const s = await r.json();
+  if (job?.id !== id) return;  // another drawing was opened meanwhile
   const changed = s.version !== agentState.version;
   agentState = { ...s, events: agentState.events.concat(s.events) };
   if (changed) {  // a new reconstruction: redraw it
-    const j = await fetch(`/api/jobs/${job.id}`).then(x => x.json());
+    const j = await fetch(`/api/jobs/${id}`).then(x => x.json());
+    if (job?.id !== id) return;
     show(j, false);
   } else if (s.events.length) {
     renderSide();
@@ -837,7 +1003,7 @@ function zoomAt(f, cx, cy) {
   apply(); draw();
 }
 viewer.addEventListener("wheel", (e) => {
-  if (!job || on3d) return;
+  if (!job || on3d || atHome()) return;
   e.preventDefault();
   const r = viewer.getBoundingClientRect();
   zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
@@ -861,7 +1027,7 @@ $("editbar").querySelectorAll("button[data-tool]").forEach(b => b.onclick = () =
 $("undobtn").onclick = () => job?.can_undo && send("undo", {}, "Undoing…");
 $("redobtn").onclick = () => job?.can_redo && send("redo", {}, "Redoing…");
 window.addEventListener("keydown", (e) => {
-  if (e.target.closest?.("input, select, textarea")) return;
+  if (atHome() || e.target.closest?.("input, select, textarea")) return;
   const key = e.key.toLowerCase(), command = e.ctrlKey || e.metaKey;
   if (command && key === "z" && !e.shiftKey) { e.preventDefault(); $("undobtn").click(); }
   if (command && (key === "y" || key === "z" && e.shiftKey)) { e.preventDefault(); $("redobtn").click(); }
@@ -1062,7 +1228,7 @@ $("save3d").onclick = async () => {
   if (!view3d) return;
   const a = document.createElement("a");
   a.href = URL.createObjectURL(await view3d.picture());
-  a.download = job.filename.replace(/(\.d2c)?\.[^.]+$/, "") + "-3d.png";
+  a.download = job.name + "-3d.png";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 };
@@ -1078,5 +1244,8 @@ fetch("/api/status").then(r => r.json()).then(s => {
 }).catch(() => {});
 </script>
 <script src="/static/edit.js"></script>
+<script>
+if (location.hash.length > 1) openSaved(location.hash.slice(1)); else showHome();
+</script>
 </body>
 </html>

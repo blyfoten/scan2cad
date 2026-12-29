@@ -307,7 +307,7 @@ function removal(s) {
 }
 
 window.addEventListener("keydown", (e) => {
-  if (!job || on3d || working || e.target.closest?.("input, select, textarea")) return;
+  if (!job || on3d || working || atHome() || e.target.closest?.("input, select, textarea")) return;
   const x = item(), move = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
   if (!x || sel.type === "room" || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); runEdit([removal(sel)]); }

@@ -7,6 +7,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY scan2cad ./scan2cad
 COPY docs ./docs
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
+# Saved drawings. A new volume mounted here gets the owner of this folder.
+RUN mkdir /data && chown 1000:1000 /data
+ENV SCAN2CAD_DATA=/data
 USER 1000:1000
-# One worker only: uploaded drawings live in this process's memory.
+# One worker only: open drawings and their undo steps live in this process's memory.
 CMD ["uvicorn", "scan2cad.cad.web.app:app", "--host", "0.0.0.0", "--port", "8765"]
