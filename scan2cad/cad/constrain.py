@@ -11,7 +11,8 @@ each. constrain() picks one constraint for each such number, no more and no fewe
 
 Doors, windows, angled walls and loose wall ends hang on those walls; constrain_parts.py has their constraints.
 
-release() takes this away again for edits to the walls themselves. set_dimension() lets a changed dimension decide.
+release() takes this away again for edits to the walls themselves. set_dimension() lets a changed dimension decide, and
+move_wall() lets a person put a wall somewhere else, which the dimensions then follow.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ import numpy as np
 from scan2cad.cad.constrain_parts import KINDS, parts
 from scan2cad.cad.datum import DatumConstraint, DatumModel, FaceRef, Provenance, Pt
 from scan2cad.cad.datum_solver import _build_var_map, _constraint_rows, explain_conflicts, solve_datum
-from scan2cad.cad.plan_edit import EditError, _evidence, _in_the_way, _line, _overhang, _spans
+from scan2cad.cad.plan_edit import (EditError, _evidence, _in_building, _in_the_way, _line, _overhang, _put, _spans, _tidy, _wall,
+                                    split_off)
 
 FREE = 1e-6  # a row that adds less than this to the others follows from them
 AGREE_MM = 0.5
@@ -294,6 +296,49 @@ def _decide(dm: DatumModel, c: DatumConstraint, value: float, fixed: str, by: st
         raise EditError("the other dimensions leave no room for that")
 
 
+def _follow(dm: DatumModel, change: Callable[[dict[str, float]], None], doors_stay: bool = False) -> None:
+    """Make a change to axes, thicknesses or the values of what hangs on the walls, and let everything on them follow.
+    With `doors_stay`, doors and windows only follow the nearest wall when they would otherwise be in its way.
+    Raises EditError when the result is no longer the same building."""
+    places = {o.id: _in_building(dm, o) for o in dm.openings.values()}
+    order, back, hung = _order(dm), _hold(dm), parts(dm)
+    values, fits = hung.values(), _fits(dm)
+    change(values)
+    back()
+    try:
+        hung.place(values)
+    except ValueError as e:
+        raise EditError(str(e)) from e
+    if doors_stay:
+        followed = {k: (o.offset_mm, o.side, o.hinge) for k, o in dm.openings.items()}
+        stay = {k for k, o in dm.openings.items() if _put(dm, o, o.wall_id, places[k], fits[k][0])}
+        while blocked := {k for k, (past, inside, over) in _fits(dm).items() if k in stay and (
+                past > fits[k][0] + 5 or inside > fits[k][1] + 5 or over - fits[k][2])}:
+            for k in blocked:
+                o = dm.openings[k]
+                o.offset_mm, o.side, o.hinge = followed[k]
+            stay -= blocked
+    now = _order(dm)
+    crossed = [k for k, first in order.items() if now.get(k, first) != first]
+    if crossed:
+        raise EditError(f"wall {crossed[0][0]} would end up on the other side of wall {crossed[0][1]}")
+    for wid in [*dm.walls, *dm.free_walls]:
+        if _line(dm, wid)[2] < 1:
+            raise EditError(f"wall {wid} would disappear")
+    for oid, (past, inside, over) in _fits(dm).items():
+        name = f"{dm.openings[oid].kind} {oid}"
+        if past > fits[oid][0] + 5:
+            raise EditError(f"{name} would no longer fit in its wall")
+        if inside > fits[oid][1] + 5:
+            raise EditError(f"{name} would run into a crossing wall")
+        if over - fits[oid][2]:
+            raise EditError(f"{name} would overlap {min(over - fits[oid][2])}")
+    for x in dm.axes.values():
+        _evidence(dm, x)
+    for t in dm.thickness_classes.values():
+        t.measured_mm = t.thickness_mm
+
+
 def set_dimension(dm: DatumModel, cid: str, value: float, fixed: str = "start", by: str = "user") -> str:
     """Give one dimension a new length and let the plan follow. `fixed` is the side of the building that stays where it
     is: "start" is left or bottom, "end" right or top. When the dimension is derived, the part of it farthest from that
@@ -307,36 +352,13 @@ def set_dimension(dm: DatumModel, cid: str, value: float, fixed: str = "start", 
         raise EditError("give the angle to level, between 0 and 90 degrees")
     saved, old = deepcopy(dm.__dict__), c.values_mm[0]
     try:
-        order, back, hung = _order(dm), _hold(dm), parts(dm)
-        values, fits = hung.values(), _fits(dm)
-        if c.kind in KINDS:
-            values[cid] = float(value)
-        else:
-            _decide(dm, c, value, fixed, by)
-        back()
-        try:
-            hung.place(values)
-        except ValueError as e:
-            raise EditError(str(e)) from e
-        now = _order(dm)
-        crossed = [k for k, first in order.items() if now.get(k, first) != first]
-        if crossed:
-            raise EditError(f"wall {crossed[0][0]} would end up on the other side of wall {crossed[0][1]}")
-        for wid in [*dm.walls, *dm.free_walls]:
-            if _line(dm, wid)[2] < 1:
-                raise EditError(f"wall {wid} would disappear")
-        for oid, (past, inside, over) in _fits(dm).items():
-            name = f"{dm.openings[oid].kind} {oid}"
-            if past > fits[oid][0] + 5:
-                raise EditError(f"{name} would no longer fit in its wall")
-            if inside > fits[oid][1] + 5:
-                raise EditError(f"{name} would run into a crossing wall")
-            if over - fits[oid][2]:
-                raise EditError(f"{name} would overlap {min(over - fits[oid][2])}")
-        for x in dm.axes.values():
-            _evidence(dm, x)
-        for t in dm.thickness_classes.values():
-            t.measured_mm = t.thickness_mm
+        def change(values: dict[str, float]) -> None:
+            if c.kind in KINDS:
+                values[cid] = float(value)
+            else:
+                _decide(dm, c, value, fixed, by)
+
+        _follow(dm, change)
         followed = []
         for k in dm.constraints.values():
             if k.derived:
@@ -348,6 +370,69 @@ def set_dimension(dm: DatumModel, cid: str, value: float, fixed: str = "start", 
         now_hung = parts(dm).constraints
         dm.constraints = {k: v for k, v in dm.constraints.items() if v.kind not in KINDS} | {k.id: k for k in now_hung}
         return f"{cid}: {old:.0f} -> {value:.0f} {'degrees' if c.kind == 'angle' else 'mm'}" + (f"; these dimensions followed: {', '.join(followed)}" if followed else "")
+    except BaseException:
+        dm.__dict__.clear()
+        dm.__dict__.update(saved)
+        raise
+
+
+def _line_up(dm: DatumModel, aid: str) -> None:
+    """Put the walls of an axis on another axis when they are exactly in line with it, so that they stay in line."""
+    mine = [w for w in dm.walls.values() if w.axis_id == aid]
+    if any(s.kind == "axis" and s.target_id == aid for c in dm.constraints.values() if not c.construction for s in c.stops):
+        return
+    for x in dm.axes.values():
+        if x.id == aid or x.orientation != dm.axes[aid].orientation:
+            continue
+        refs = {w.id: ref for w in mine for ref, half in (("neg", -0.5), ("pos", 0.5), ("center", 0.0))
+                if abs(dm.wall_face_mm(w.id) + half * dm.wall_thickness(w.id) - x.pos_mm) < AGREE_MM}
+        if len(refs) < len(mine):
+            continue
+        shift = dm.axes[aid].pos_mm - x.pos_mm
+        for w in mine:
+            w.ref = refs[w.id]
+        for w in dm.walls.values():
+            for end in (w.start, w.end):
+                if end.axis_id == aid:
+                    end.offset_mm += shift
+        dm.merge_axes(x.id, aid)
+        return
+
+
+def move_wall(dm: DatumModel, wid: str, shift: float, alone: bool = False, by: str = "user") -> str:
+    """Move a wall sideways, together with the walls in line with it unless `alone`. All other walls stay, and so
+    do the doors and windows in them unless they are in its way. The dimensions to it follow, also printed ones: a person put the wall there. Changes nothing if the plan can't follow."""
+    if wid not in dm.walls:
+        _wall(dm, wid)
+        raise EditError(f"wall {wid} is at an angle; move its ends instead")
+    saved = deepcopy(dm.__dict__)
+    try:
+        if alone:
+            release(dm)
+            split_off(dm, wid, by)
+            constrain(dm)
+        aid = dm.walls[wid].axis_id
+
+        def change(_) -> None:
+            dm.axes[aid].pos_mm += shift
+
+        _follow(dm, change, doors_stay=True)
+        followed = []
+        for c in dm.constraints.values():
+            if c.kind != "distance" or c.priority != "hard" and not c.derived:
+                continue
+            new = _at(dm, c.stops[1]) - _at(dm, c.stops[0])
+            if abs(new - c.values_mm[0]) > 1e-6:
+                if not c.construction:
+                    followed.append(f"{c.id} {c.values_mm[0]:.0f} -> {abs(new):.0f}")
+                    c.provenance = Provenance(by)
+                if new < 0:
+                    c.stops.reverse()
+                c.values_mm = [abs(new)]
+        _line_up(dm, aid)
+        _tidy(dm)
+        constrain(dm)
+        return f"moved wall {wid} by {shift:+.0f} mm" + (f"; these dimensions followed: {', '.join(followed)}" if followed else "")
     except BaseException:
         dm.__dict__.clear()
         dm.__dict__.update(saved)

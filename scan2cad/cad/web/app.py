@@ -23,16 +23,16 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from scan2cad.cad import agent_agy, agent_cc, ai
-from scan2cad.cad.agent import Session, apply_edits, run_agent
+from scan2cad.cad.agent import DATUM_EDIT_OPS, Session, apply_edits, run_agent
 from scan2cad.cad.constrain import constrain, marks, release, set_dimension
 from scan2cad.cad.convert import (Options, Prepared, Result, analyze_prepared, build_datum_model, prepare,
                               result_from_datum,
-                              sync_from_datum, sync_from_scene)
-from scan2cad.cad.datum import DatumModel, Provenance, parse_length_mm
+                              sync_from_datum)
+from scan2cad.cad.datum import DatumFixture, DatumModel, Provenance, parse_length_mm
 from scan2cad.cad.datum_solver import solve_datum
 from scan2cad.cad.dwg import write_plan
 from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter_polygons,
@@ -40,7 +40,7 @@ from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter
 from scan2cad.cad.feedback import FeedbackLog, latest_feedback
 from scan2cad.cad.layers import DEFAULT_LAYERS, Category
 from scan2cad.cad.model3d import Heights, build_model, default_heights
-from scan2cad.cad.plan_edit import EditError
+from scan2cad.cad.plan_edit import EditError, as_scene
 from scan2cad.cad.residual import compute_residual
 from scan2cad.cad.plan import wall_solids
 from scan2cad.cad.scene import Fixture, Scene
@@ -57,6 +57,27 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
 @dataclass
+class Snapshot:
+    """What an edit can change, as it was before."""
+
+    prep: Prepared | None
+    original: DatumModel | None
+    opts: Options
+    result: Result
+
+    @classmethod
+    def of(cls, job: Job) -> Snapshot:
+        res = job.result  # pictures are never drawn on, so they are not copied
+        return cls(job.prep, job.original, job.opts,
+                   replace(res, plan=deepcopy(res.plan), scene=deepcopy(res.scene), scale=deepcopy(res.scale), datum=deepcopy(res.datum),
+                           walls=replace(res.walls), page=replace(res.page), warnings=list(res.warnings)))
+
+    def back(self, job: Job) -> None:
+        job.prep, job.original, job.opts = self.prep, self.original, self.opts
+        vars(job.result).update(vars(self.result))
+
+
+@dataclass
 class Job:
     filename: str
     prep: Prepared | None  # None for plans read by AI or opened from a file: there is nothing to trace again
@@ -66,7 +87,8 @@ class Job:
     title: str = ""
     siblings: list[str] = field(default_factory=list)  # job ids of the plans on the same sheet, this one included
     agent: dict | None = None  # {"running", "events", "summary", "quality", "cost_usd"}
-    history: list = field(default_factory=list)  # undo stack of (scene, scale) snapshots
+    history: list[Snapshot] = field(default_factory=list)  # for Undo
+    future: list[Snapshot] = field(default_factory=list)  # for Redo
 
 
 JOBS: dict[str, Job] = {}
@@ -220,6 +242,29 @@ def _datum_summary(res: Result) -> dict | None:
     }
 
 
+def _items(res: Result) -> dict:
+    """What can be selected and changed by hand, in mm (y up). Wall ends are where the wall is seen to end."""
+    dm, walls = res.datum, []
+    for w in res.plan.walls:
+        (ax, ay), (bx, by), (ux, uy) = w.a, w.b, w.direction
+        angled = w.id in dm.free_walls if dm is not None else not w.ortho
+        past = 0.0 if angled else w.thickness / 2
+        span = dm.walls.get(w.id) if dm is not None else None
+        walls.append({"id": w.id, "a": [ax - ux * past, ay - uy * past], "b": [bx + ux * past, by + uy * past], "thickness": w.thickness,
+                      "exterior": w.exterior, "way": "a" if angled else "h" if abs(ux) > abs(uy) else "v",
+                      "axis": span.axis_id if span else None})
+    openings = []
+    for o in res.plan.openings:
+        wall = res.plan.wall(o.wall)
+        openings.append({"id": o.id, "wall": o.wall, "kind": o.kind, "width": o.width, "at": wall.point_at(o.offset),
+                         "along": wall.direction, "thickness": wall.thickness})
+    fixtures = dm.fixtures.values() if res.direct else res.scene.fixtures.values() if res.scene is not None else ()
+    shapes = as_scene(dm).fixtures if res.direct else res.scene.fixtures if res.scene is not None else {}
+    return {"height": res.page.gray.shape[0], "walls": walls, "openings": openings,
+            "fixtures": [{"id": f.id, "kind": f.kind, "length": f.length_mm, "depth": f.depth_mm,
+                          "ring": [list(p) for p in shapes[f.id].outline_polygon().exterior.coords[:-1]]} for f in fixtures]}
+
+
 def _agent_blocked(job: Job) -> str | None:
     """Why the AI agent can not work on this plan, if it can not."""
     if job.prep is None and not job.result.page.ink.any():
@@ -269,14 +314,17 @@ def summary(jid: str, job: Job) -> dict:
         "rotation_deg": res.page.rotation_deg,
         "dewarped": res.page.dewarped,
         "can_undo": len(job.history) > 0,
+        "can_redo": len(job.future) > 0,
         "walls_meta": [
             {"id": w.id, "a": [_r(c) for c in res.to_px(*w.a)], "b": [_r(c) for c in res.to_px(*w.b)],
              "thickness": w.thickness, "exterior": w.exterior}
             for w in plan.walls
         ],
+        "items": _items(res),
         "ai": {"enabled": job.opts.use_ai, "ok": res.ai is not None, "error": res.ai_error,
                "drawing_type": (res.ai or {}).get("drawing_type"), "notes": (res.ai or {}).get("notes")},
-        "rooms": [{"name": r.name, "area": round(Polygon(r.polygon).area / 1e6, 1)} for r in plan.rooms],
+        "rooms": [{"name": r.name, "area": round(Polygon(r.polygon).area / 1e6, 1),
+                   "at": [_r(c) for c in res.to_px(*Polygon(r.polygon).representative_point().coords[0])]} for r in plan.rooms],
         "solver": res.solve_report.to_dict() if res.solve_report is not None else None,
         "datum": _datum_summary(res),
         "residual": residual_info,
@@ -387,7 +435,7 @@ async def calibrate(jid: str, cal: Calibration):
         raise HTTPException(400, "Pick two points further apart and enter a positive distance.")
     if job.prep is None:
         def rescale() -> None:
-            _push_history(job, kind="datum")
+            _push_history(job)
             tr = job.result.datum.transform
             release(job.result.datum)
             job.result.datum.rescale(cal.mm / d / tr.mean_scale)
@@ -400,6 +448,7 @@ async def calibrate(jid: str, cal: Calibration):
         return summary(jid, job)
     opts = Options(use_ai=job.opts.use_ai, page=job.opts.page, user_scale={"mm_per_px": cal.mm / d},
                    params=job.opts.params)
+    _push_history(job)
     job.result = await run_in_threadpool(analyze_prepared, job.prep, opts)
     job.opts = opts
     return summary(jid, job)
@@ -410,12 +459,13 @@ async def reset_scale(jid: str):
     job = _job(jid)
     _not_while_agent_works(job)
     if job.prep is None:
-        _push_history(job, kind="datum")
+        _push_history(job)
         pages = job.result.page.pages
         job.result = await run_in_threadpool(result_from_datum, deepcopy(job.original), job.result.page.gray)
         job.result.page.pages = pages
         return summary(jid, job)
     opts = Options(use_ai=job.opts.use_ai, page=job.opts.page, params=job.opts.params)
+    _push_history(job)
     job.result = await run_in_threadpool(analyze_prepared, job.prep, opts)
     job.opts = opts
     return summary(jid, job)
@@ -451,7 +501,7 @@ def _agent_thread(jid: str, job: Job, backend: str) -> None:
             if e.get("issues"):
                 state["issues"] = list(e["issues"])
 
-    before = job.result
+    before = Snapshot(job.prep, job.original, job.opts, job.result)  # the agent works on a copy
     try:
         session = (Session.for_plan(job.result) if job.prep is None
                    else Session(job.prep, params=deepcopy(job.opts.params), user_scale=job.opts.user_scale))
@@ -472,8 +522,9 @@ def _agent_thread(jid: str, job: Job, backend: str) -> None:
     except Exception as e:
         state["events"].append({"type": "error", "text": f"{type(e).__name__}: {e}"})
     finally:
-        if job.prep is None and job.result.datum.to_dict(False) != before.datum.to_dict(False):
-            job.history.append(("datum", before.scene, before.scale, before.datum))  # one Undo takes back the whole run
+        was = before.result
+        if job.result is not was and (job.prep is not None or job.result.datum.to_dict(False) != was.datum.to_dict(False)):
+            _push_history(job, before)  # one Undo takes back the whole run
         fb = session and (session.feedback.dir if session.feedback else getattr(session, "feedback_dir", None))
         state["feedback_dir"] = str(fb) if fb else None
         state["running"] = False
@@ -530,23 +581,58 @@ class DatumEditRequest(BaseModel):
     fixed: str = "start"  # the side of the building that stays in place: "start" (left, bottom) or "end" (right, top)
 
 
-def _push_history(job: Job, kind: str = "scene") -> None:
-    if job.result.scene is None:
-        job.result.scene = Scene.from_result(job.result)
-    job.history.append((kind, deepcopy(job.result.scene), deepcopy(job.result.scale), deepcopy(job.result.datum)))
-    if len(job.history) > 25:
-        job.history.pop(0)
+def _push_history(job: Job, was: Snapshot | None = None) -> None:
+    job.history.append(was or Snapshot.of(job))
+    del job.history[:-25]
+    job.future.clear()
+
+
+def _take_over(job: Job) -> None:
+    """Make a traced drawing a plan that is edited directly and fully constrained, like one read by AI. Ids stay the same.
+    Tracing it again would throw the edits away, so that is no longer offered; Undo brings it back."""
+    res = job.result
+    if res.datum is None:
+        build_datum_model(res, filename=job.filename, extract_chains=True)
+    dm = res.datum
+    if res.scene is not None and not dm.fixtures:  # the tracing agent's fixtures are only lines and texts in a traced plan
+        rounded = lambda line: tuple((round(x), round(y)) for x, y in line)  # noqa: E731
+        for f in res.scene.fixtures.values():
+            drawn = {rounded(line) for line in f.polylines()}
+            dm.lines = [line for line in dm.lines if rounded(line) not in drawn]
+            dm.texts = [t for t in dm.texts if not f.label or t.text != f.label or not f.outline_polygon().buffer(1).contains(Point(t.pos))]
+            dm.fixtures[f.id] = DatumFixture(f.id, f.kind, f.pos_mm, f.angle_deg, f.length_mm, f.depth_mm, "left" if f.side > 0 else "right",
+                                             f.count, f.label, f.host_wall_id, layer=dm.layer_name("fixture"))
+    # A traced plan follows its printed dimensions only when some of them are certain; it must not jump because of this edit.
+    follows = any(c.priority == "hard" for c in dm.constraints.values())
+    for c in dm.constraints.values():
+        if c.priority == "soft":
+            c.priority = "hard" if follows else "reference"
+    constrain(dm)
+    res.direct = True
+    sync_from_datum(res)
+    job.prep, job.original = None, deepcopy(dm)
 
 
 @app.post("/api/jobs/{jid}/edit")
 async def edit_job(jid: str, req: EditRequest):
-    """Apply parametric Scene / Datum edits (walls, openings, fixtures, axes, constraints) and re-solve."""
+    """Change walls, openings, fixtures, rooms or constraints. The first such edit takes a traced drawing over, see _take_over()."""
     job = _job(jid)
     _not_while_agent_works(job)
 
     def _run():
-        _push_history(job, kind="datum" if job.result.direct else "scene")
-        return apply_edits(job.result, req.actions, by="user", filename=job.filename)
+        was = Snapshot.of(job)
+        try:
+            if not job.result.direct and any(a.get("op") not in DATUM_EDIT_OPS for a in req.actions):
+                _take_over(job)
+            notes = apply_edits(job.result, req.actions, by="user", filename=job.filename)
+        except BaseException:
+            was.back(job)
+            raise
+        if notes and all("NOT done" in n for n in notes):
+            was.back(job)
+        else:
+            _push_history(job, was)
+        return notes
 
     notes = await run_in_threadpool(_run)
     out = summary(jid, job)
@@ -596,14 +682,16 @@ async def datum_edit(jid: str, req: DatumEditRequest):
             build_datum_model(res, filename=job.filename, extract_chains=True)
         dm = res.datum
         assert dm is not None
-        _push_history(job, kind="datum")
         op = req.op
         if res.direct:
+            was = Snapshot.of(job)
             try:
-                return _edit_constraints(res, req)
-            except (HTTPException, EditError) as e:
-                job.history.pop()  # nothing changed
-                raise e if isinstance(e, HTTPException) else HTTPException(400, f"Not done: {e}.")
+                note = _edit_constraints(res, req)
+            except EditError as e:
+                raise HTTPException(400, f"Not done: {e}.")
+            _push_history(job, was)
+            return note
+        _push_history(job)
         if op == "set_constraint_value":
             if not req.id or req.id not in dm.constraints:
                 raise HTTPException(404, f"Unknown constraint '{req.id}'.")
@@ -679,35 +767,31 @@ async def datum_edit(jid: str, req: DatumEditRequest):
     return out
 
 
-@app.post("/api/jobs/{jid}/undo")
-async def undo_job(jid: str):
-    """Undo the last parametric Scene or Datum edit."""
+async def _step(jid: str, name: Literal["undo", "redo"]) -> dict:
     job = _job(jid)
     _not_while_agent_works(job)
-    if not job.history:
-        raise HTTPException(400, "Nothing to undo.")
+    take, give = (job.history, job.future) if name == "undo" else (job.future, job.history)
+    if not take:
+        raise HTTPException(400, f"Nothing to {name}.")
 
     def _run():
-        snap = job.history.pop()
-        if len(snap) == 4:
-            kind, scene, scale, datum = snap
-        elif len(snap) == 3:
-            kind = "scene"
-            scene, scale, datum = snap
-        else:
-            kind = "scene"
-            scene, scale = snap
-            datum = job.result.datum
-        job.result.scene = scene
-        job.result.scale = scale
-        job.result.datum = datum
-        if kind == "datum" and datum is not None:
-            sync_from_datum(job.result)
-        else:
-            sync_from_scene(job.result, run_solver=False)
+        give.append(Snapshot.of(job))
+        take.pop().back(job)
 
     await run_in_threadpool(_run)
     return summary(jid, job)
+
+
+@app.post("/api/jobs/{jid}/undo")
+async def undo_job(jid: str):
+    """Take back the last edit."""
+    return await _step(jid, "undo")
+
+
+@app.post("/api/jobs/{jid}/redo")
+async def redo_job(jid: str):
+    """Do the edit again that Undo took back."""
+    return await _step(jid, "redo")
 
 
 @app.get("/api/jobs/{jid}/image.png")

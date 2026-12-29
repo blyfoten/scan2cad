@@ -457,6 +457,27 @@ def _merge_walls(dm: DatumModel, a: dict) -> str:
     return f"merged {ids} into {_describe(dm, keep.id)}{note}"
 
 
+def split_off(dm: DatumModel, wid: str, by: str) -> list[str]:
+    """Give a wall an axis of its own, taking along the walls that end at it. Nothing moves yet. Returns the walls that
+    were in line with it."""
+    ax = dm.axes[dm.walls[wid].axis_id]
+    stay = sorted(o.id for o in dm.walls.values() if o.axis_id == ax.id and o.id != wid)
+    if not stay:
+        return []
+    i, t, centre = _along(ax.orientation), dm.wall_thickness(wid), dm.wall_face_mm(wid)
+    lo, hi = sorted(p[i] for p in visible_ends(dm, wid))
+    old, ax = ax, dm.split_axis(ax.id, [wid])
+    ax.provenance = Provenance(by)
+    for o in dm.walls.values():  # walls that end at this one follow it
+        if dm.axes[o.axis_id].orientation in ("v", "h") and dm.axes[o.axis_id].orientation != ax.orientation:
+            near = [p for p in dm.wall_endpoints_mm(o.id)]
+            for name, p in zip(("start", "end"), near):
+                end = getattr(o, name)
+                if end.axis_id == old.id and lo - 1 <= p[i] <= hi + 1 and abs(p[1 - i] - centre) <= t + dm.wall_thickness(o.id):
+                    end.axis_id = ax.id
+    return stay
+
+
 def _move_wall(dm: DatumModel, a: dict, by: str) -> tuple[str, str, float]:
     """Returns the note, the wall, and where its centre should end up."""
     wid = a["id"]
@@ -471,19 +492,8 @@ def _move_wall(dm: DatumModel, a: dict, by: str) -> tuple[str, str, float]:
         shift = float(a["delta_px"]) * (tr.sx if plumb else -tr.sy)
     else:
         shift = float(a["delta_mm"])
-    stay = sorted(o.id for o in dm.walls.values() if o.axis_id == ax.id and o.id != wid)
-    if stay:
-        i, t = _along(ax.orientation), dm.wall_thickness(wid)
-        lo, hi = sorted(p[i] for p in visible_ends(dm, wid))
-        old, ax = ax, dm.split_axis(ax.id, [wid])
-        ax.provenance = Provenance(by)
-        for o in dm.walls.values():  # walls that end at this one follow it
-            if dm.axes[o.axis_id].orientation in ("v", "h") and dm.axes[o.axis_id].orientation != ax.orientation:
-                near = [p for p in dm.wall_endpoints_mm(o.id)]
-                for name, p in zip(("start", "end"), near):
-                    end = getattr(o, name)
-                    if end.axis_id == old.id and lo - 1 <= p[i] <= hi + 1 and abs(p[1 - i] - centre) <= t + dm.wall_thickness(o.id):
-                        end.axis_id = ax.id
+    stay = split_off(dm, wid, by)
+    ax = dm.axes[w.axis_id]
     ax.pos_mm += shift
     _evidence(dm, ax)
     note = f"moved wall {wid}" + (f" away from {stay}, which were in line with it (move_axis moves them together)" if stay else "")
@@ -502,6 +512,10 @@ def _region(dm: DatumModel, a: dict) -> Polygon:
 
 
 def _turn(dm: DatumModel, o: DatumOpening, a: dict) -> None:
+    if a.get("flip") == "side":
+        o.side = "right" if o.side == "left" else "left"
+    elif a.get("flip") == "hinge":
+        o.hinge = "end" if o.hinge == "start" else "start"
     line, u, _ = _line(dm, o.wall_id)
     swing, hinge = _mm(dm, a, "swing_x", "swing_y"), _mm(dm, a, "hinge_x", "hinge_y")
     if swing:
@@ -652,6 +666,25 @@ def _place_fixture(dm: DatumModel, a: dict, by: str) -> str:
     return f"placed {f.kind} {f.id} ({f.length_mm:.0f}x{f.depth_mm:.0f} mm){f' on wall {host}' if host else ''}, page px box {corners}"
 
 
+def _modify_fixture(dm: DatumModel, a: dict) -> str:
+    """Move a fixture to have its centre at x, y, turn it, or give it another size. Its centre stays where it is otherwise."""
+    f = dm.fixtures.get(a["id"])
+    if f is None:
+        raise EditError(f"there is no fixture {a['id']!r}; list_items shows the ids")
+    centre = _mm(dm, a) or as_scene(dm).fixtures[f.id].outline_polygon().centroid.coords[0]
+    for key, name in (("length_mm", "length_mm"), ("depth_mm", "depth_mm")):
+        if a.get(key) is not None:
+            if not 50 <= float(a[key]) <= 20000:
+                raise EditError(f"a fixture can not be {float(a[key]):.0f} mm")
+            setattr(f, name, float(a[key]))
+    if a.get("turn_deg"):
+        f.angle_deg = (f.angle_deg + float(a["turn_deg"])) % 360
+    now = as_scene(dm).fixtures[f.id].outline_polygon().centroid
+    f.pos_mm = f.pos_mm[0] + centre[0] - now.x, f.pos_mm[1] + centre[1] - now.y
+    f.host_wall_id = None
+    return f"changed {f.kind} {f.id}: {f.length_mm:.0f}x{f.depth_mm:.0f} mm"
+
+
 def _room_at(dm: DatumModel, pt: Pt | None) -> tuple[Polygon | None, list[RoomRecord]]:
     if pt is None:
         raise EditError("give x and y inside the room")
@@ -761,6 +794,8 @@ def apply(dm: DatumModel, a: dict, ink: np.ndarray | None = None, by: str = "age
             note = _remove(dm.openings, a, dm, lambda o: _in_building(dm, o)[0], "openings")
         elif op == "place_fixture":
             note = _place_fixture(dm, a, by)
+        elif op == "modify_fixture":
+            note = _modify_fixture(dm, a)
         elif op == "remove_fixtures":
             outlines = as_scene(dm).fixtures
             note = _remove(dm.fixtures, a, dm, lambda f: outlines[f.id].outline_polygon().representative_point(), "fixtures")
