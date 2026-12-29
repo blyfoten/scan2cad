@@ -1242,10 +1242,17 @@ fetch("/api/status").then(r => r.json()).then(s => {
   if (!s.ai_available) { $("useai").checked = false; $("useai").parentElement.title = "No ANTHROPIC_API_KEY configured"; }
   if (job) renderSide();
 }).catch(() => {});
+
+// ?job=<id> opens a plan another program sent to /api/plan, with &view=3d in the 3D view.
 </script>
 <script src="/static/edit.js"></script>
 <script>
-if (location.hash.length > 1) openSaved(location.hash.slice(1)); else showHome();
+{ // "#<id>" opens a drawing; other programs link with "?job=<id>&view=3d", which a sign-in on the way does not lose
+  const asked = new URLSearchParams(location.search), id = asked.get("job") || location.hash.slice(1);
+  if (asked.has("job")) history.replaceState(null, "", `${location.pathname}#${id}`);
+  if (id) openSaved(encodeURIComponent(id)).then(() => asked.get("view") === "3d" && job?.id === id && open3d());
+  else showHome();
+}
 </script>
 </body>
 </html>

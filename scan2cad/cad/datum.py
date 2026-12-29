@@ -1016,6 +1016,7 @@ def lift_from_plan(
     profile: str = "se",
     merge_tol_mm: float | None = None,
     written_areas: list[tuple[Pt, float]] | None = None,
+    thickness_tol_mm: float = 12.0,
 ) -> DatumModel:
     """Lift a flat `Plan` into a face-clustered `DatumModel`.
 
@@ -1109,7 +1110,7 @@ def lift_from_plan(
         )
         tc = m.add_thickness_class(
             "exterior" if w.exterior else "interior",
-            w.thickness, tol_mm=12.0,
+            w.thickness, tol_mm=thickness_tol_mm,
             provenance=Provenance(source="lifted_plan", evidence_ids=[w.id]),
         )
         ortho_info[w.id] = (orient, s0, s1, w.thickness, w, outer_sign, ref)

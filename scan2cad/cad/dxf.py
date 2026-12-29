@@ -117,6 +117,8 @@ def garage_door_symbol(wall: Wall, o: Opening) -> list[tuple[Pt, Pt]]:
 
 
 def iter_polygons(geom):
+    if geom.is_empty:  # an empty Polygon is still a Polygon, and a DWG can't hold a shape without points
+        return
     if isinstance(geom, Polygon):
         yield geom
     elif isinstance(geom, MultiPolygon):

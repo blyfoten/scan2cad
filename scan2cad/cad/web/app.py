@@ -25,7 +25,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, FiniteFloat
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
@@ -41,11 +41,12 @@ from scan2cad.cad.dwg import write_plan
 from scan2cad.cad.dxf import (door_frames, door_symbol, garage_door_symbol, iter_polygons,
                           sliding_door_symbol, window_symbol)
 from scan2cad.cad.feedback import FeedbackLog, latest_feedback
+from scan2cad.cad.from_walls import plan_from_walls
 from scan2cad.cad.layers import DEFAULT_LAYERS, Category
 from scan2cad.cad.model3d import Heights, build_model, default_heights
 from scan2cad.cad.plan_edit import EditError, as_scene
 from scan2cad.cad.residual import compute_residual
-from scan2cad.cad.plan import wall_solids
+from scan2cad.cad.plan import Wall, wall_solids
 from scan2cad.cad.scene import Fixture, Scene
 from scan2cad.cad.web import saved
 from scan2cad.reading import models as readers
@@ -111,11 +112,13 @@ JOBS: dict[str, Job] = {}
 LOCK = threading.Lock()
 
 
-def _store(job: Job) -> str:
+def _store(job: Job, keep: bool = True) -> str:
+    """Open a job. keep=False: only in memory, for a plan that is downloaded at once."""
     jid = uuid.uuid4().hex[:12]
     with LOCK:
         _keep_open(jid, job)
-    _save(jid, job, new=True)
+    if keep:
+        _save(jid, job, new=True)
     return jid
 
 
@@ -502,6 +505,41 @@ def _read_with_ai(data: bytes, filename: str, page: int, reader: str) -> dict:
             j.siblings = ids
             _save(jid, j)
     return summary(ids[0], jobs[0])
+
+
+class GivenWall(BaseModel):
+    a: tuple[FiniteFloat, FiniteFloat]
+    b: tuple[FiniteFloat, FiniteFloat]
+    thickness: float = Field(ge=10, le=2000)
+    exterior: bool = False
+
+
+class GivenPlan(BaseModel):
+    """In mm, y up. Walls as from_walls.py describes them; lines are other linework, such as curves."""
+
+    name: str = Field("plan", max_length=200)
+    walls: list[GivenWall] = Field(min_length=1, max_length=500)
+    lines: list[list[tuple[FiniteFloat, FiniteFloat]]] = Field([], max_length=2000)
+    keep: bool = True  # among the saved drawings; False when it is only made to be downloaded
+
+
+@app.post("/api/plan")
+def given_plan(given: GivenPlan):
+    """Open a plan another program has the walls of. The answer's id works with every /api/jobs address, and /?job=<id>
+    shows the plan here."""
+    walls = [Wall(f"W{i}", w.a, w.b, w.thickness, w.exterior) for i, w in enumerate(given.walls)]
+    if any(math.dist(w.a, w.b) < 10 for w in walls):
+        raise HTTPException(422, "A wall is shorter than 10 mm.")
+    lines = [line for line in given.lines if len(line) > 1]
+    if max(abs(v) for pts in [(w.a, w.b) for w in walls] + lines for p in pts for v in p) > 1e6:
+        raise HTTPException(422, "The plan is larger than a kilometre.")
+    name = " ".join(given.name.split())[:120] or "Plan"
+    try:
+        res = result_from_datum(plan_from_walls(walls, lines, name))
+    except Exception as e:
+        raise HTTPException(422, f"These walls could not be turned into a plan: {type(e).__name__}: {e}")
+    job = Job(name, None, Options(use_ai=False), res, original=deepcopy(res.datum), name=name)
+    return {"id": _store(job, given.keep), "walls": len(res.plan.walls), "rooms": len(res.plan.rooms), "warnings": res.warnings}
 
 
 class Calibration(BaseModel):
