@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import math
+from dataclasses import replace
 
 import ezdxf
 import pytest
@@ -13,7 +14,7 @@ from shapely.ops import unary_union
 
 from scan2cad.cad.convert import result_from_datum
 from scan2cad.cad.from_walls import plan_from_walls
-from scan2cad.cad.plan import Wall, wall_polygons
+from scan2cad.cad.plan import Opening, Wall, wall_polygons
 from scan2cad.cad.web import app as web
 from test_constrain import exactly_constrained
 
@@ -136,6 +137,43 @@ def test_a_kept_plan_opens_again_after_a_restart_and_a_download_leaves_nothing()
     web.JOBS.clear()
     assert sizes(kept) == before
     assert client.get(f"/api/jobs/{passing}").status_code == 404
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_openings_stand_where_they_were_given(turned):
+    """Measured from the inner corner at (0, 0), in walls drawn in either direction. Also in an angled wall."""
+    walls = [replace(w, a=w.b, b=w.a) for w in two_rooms()] if turned else two_rooms()
+    walls.append(wall("X", (9000, 0), (11000, 1500), 150))
+    spots = {"N": (2000, 4100), "S": (6500, -100), "W": (-100, 1200), "M": (4000, 3000), "X": (10000, 750)}
+    openings = [Opening(f"O{w.id}", "door" if w.id == "M" else "window", w.id, math.dist(w.a, spots[w.id]), 900, 1, True)
+                for w in walls if w.id in spots]
+    dm = plan_from_walls(walls, title="x", openings=openings, rooms=[("KITCHEN", (1000, 1000)), ("BEDROOM", (7000, 3500))])
+    exactly_constrained(dm)
+    plan = result_from_datum(dm).plan
+    x0, y0 = min(p[0] for w in plan.walls for p in (w.a, w.b) if w.id == "W"), min(p[1] for w in plan.walls for p in (w.a, w.b) if w.id == "S")
+    assert len(plan.openings) == 5
+    for o in plan.openings:
+        at = o.center(plan.wall(o.wall))
+        assert (at[0] - x0 - 100, at[1] - y0 - 100) == pytest.approx(spots[o.wall], abs=0.6)
+        assert (o.width, o.swing, o.hinge_at_start) == (900, 1, True)
+    assert {r.name for r in plan.rooms} == {"KITCHEN", "BEDROOM"}
+    assert Polygon(next(r for r in plan.rooms if r.name == "KITCHEN").polygon).centroid.x < 4000 + x0 + 100
+
+
+def test_the_web_app_takes_doors_and_room_names():
+    client = TestClient(web.app)
+    kinds = ["door", "window", "sliding_door", "garage_door", "opening"]
+    openings = [{"wall": 0, "kind": k, "at": at, "width": 1000} for k, at in zip(kinds, (700, 1900, 3100, 5000, 6200))]
+    plan = {"walls": as_json(two_rooms()), "openings": openings, "rooms": [{"name": "KÖK", "at": (1000, 1000)}]}
+    got = send(**plan).json()
+    assert (got["openings"], got["rooms"], got["warnings"]) == (5, 2, [])
+    url = f"/api/jobs/{got['id']}"
+    doc = ezdxf.read(io.StringIO(client.get(f"{url}/drawing.dxf").text))
+    assert len(doc.modelspace().query("ARC")) == 1
+    assert {"KÖK", "RUM"} <= {t.dxf.text for t in doc.modelspace().query("TEXT")}
+    assert client.get(f"{url}/drawing.dwg").content[:2] == b"AC" and client.get(f"{url}/model3d").status_code == 200
+    for bad in ({"wall": 9, "kind": "door", "at": 1000, "width": 900}, {"wall": 0, "kind": "door", "at": 300, "width": 900}):
+        assert send(**{**plan, "openings": [bad]}).status_code == 422
 
 
 @pytest.mark.parametrize("plan", [

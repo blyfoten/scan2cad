@@ -46,7 +46,7 @@ from scan2cad.cad.layers import DEFAULT_LAYERS, Category
 from scan2cad.cad.model3d import Heights, build_model, default_heights
 from scan2cad.cad.plan_edit import EditError, as_scene
 from scan2cad.cad.residual import compute_residual
-from scan2cad.cad.plan import Wall, wall_solids
+from scan2cad.cad.plan import Opening, Wall, wall_solids
 from scan2cad.cad.scene import Fixture, Scene
 from scan2cad.cad.web import saved
 from scan2cad.reading import models as readers
@@ -514,12 +514,30 @@ class GivenWall(BaseModel):
     exterior: bool = False
 
 
+class GivenOpening(BaseModel):
+    """A door or window in one of the given walls. at: from the wall's a to the middle of the opening."""
+
+    wall: int = Field(ge=0)
+    kind: Literal["door", "window", "sliding_door", "garage_door", "opening"]
+    at: FiniteFloat
+    width: float = Field(ge=100, le=10000)
+    swing: Literal[1, -1] = 1  # doors: 1 opens to the left of a -> b, -1 to the right
+    hinge_at_start: bool = True  # doors: hung on the side nearer a
+
+
+class GivenRoom(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    at: tuple[FiniteFloat, FiniteFloat]  # any point in the room
+
+
 class GivenPlan(BaseModel):
     """In mm, y up. Walls as from_walls.py describes them; lines are other linework, such as curves."""
 
     name: str = Field("plan", max_length=200)
     walls: list[GivenWall] = Field(min_length=1, max_length=500)
     lines: list[list[tuple[FiniteFloat, FiniteFloat]]] = Field([], max_length=2000)
+    openings: list[GivenOpening] = Field([], max_length=500)
+    rooms: list[GivenRoom] = Field([], max_length=200)
     keep: bool = True  # among the saved drawings; False when it is only made to be downloaded
 
 
@@ -530,16 +548,21 @@ def given_plan(given: GivenPlan):
     walls = [Wall(f"W{i}", w.a, w.b, w.thickness, w.exterior) for i, w in enumerate(given.walls)]
     if any(math.dist(w.a, w.b) < 10 for w in walls):
         raise HTTPException(422, "A wall is shorter than 10 mm.")
+    if any(o.wall >= len(walls) or not o.width / 2 - 1 <= o.at <= walls[o.wall].length - o.width / 2 + 1 for o in given.openings):
+        raise HTTPException(422, "A door or window is not inside its wall.")
+    openings = [Opening(f"O{i}", o.kind, f"W{o.wall}", o.at, o.width, o.swing, o.hinge_at_start) for i, o in enumerate(given.openings)]
+    rooms = [(" ".join(r.name.split()), r.at) for r in given.rooms]
     lines = [line for line in given.lines if len(line) > 1]
     if max(abs(v) for pts in [(w.a, w.b) for w in walls] + lines for p in pts for v in p) > 1e6:
         raise HTTPException(422, "The plan is larger than a kilometre.")
     name = " ".join(given.name.split())[:120] or "Plan"
     try:
-        res = result_from_datum(plan_from_walls(walls, lines, name))
+        res = result_from_datum(plan_from_walls(walls, lines, name, openings, rooms))
     except Exception as e:
         raise HTTPException(422, f"These walls could not be turned into a plan: {type(e).__name__}: {e}")
     job = Job(name, None, Options(use_ai=False), res, original=deepcopy(res.datum), name=name)
-    return {"id": _store(job, given.keep), "walls": len(res.plan.walls), "rooms": len(res.plan.rooms), "warnings": res.warnings}
+    return {"id": _store(job, given.keep), "walls": len(res.plan.walls), "rooms": len(res.plan.rooms),
+            "openings": len(res.plan.openings), "warnings": res.warnings}
 
 
 class Calibration(BaseModel):

@@ -108,7 +108,7 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
 - `convert.py` traces lines without AI; `result_from_datum()` wraps a finished plan (an AI reading or a saved
   file) for the web app. Such jobs have `Job.prep = None`, and `Result.direct` is set.
 - `from_walls.py` makes such a plan from walls that another program knows exactly: centre lines, thickness and whether they are
-  outer walls. `POST /api/plan` takes them (the smart-whiteboard's server calls it) and answers with a job like any other;
+  outer walls. Doors, windows and room names can come along. `POST /api/plan` takes them (the smart-whiteboard's server calls it) and answers with a job like any other;
   `/?job=<id>&view=3d` opens it. With `keep: false` the plan is not saved, for one that is only downloaded. Positions are kept to the half millimetre, unlike `lift_from_plan()`'s usual tolerances for drawings.
 - `plan_edit.py` edits those plans straight on the `DatumModel`: one edit, one solve, and nothing else may move. An edit
   that can't be done raises `EditError` and changes nothing. Never send a direct plan through `Scene` to edit it: that
