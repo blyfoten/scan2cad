@@ -117,6 +117,15 @@ def test_opening_away_from_walls_is_reported():
     assert any("does not sit in a wall" in p for p in plan.problems)
 
 
+@pytest.mark.parametrize("picture", [np.s_[:800], np.s_[:, :1000], np.s_[1500:], np.s_[:, 2000:]])
+def test_a_door_outside_the_picture_is_reported(picture):
+    img = draw()[picture]
+    dy, dx = (s.start or 0 for s in (*np.atleast_1d(picture), slice(None))[:2])
+    plan = measure(map_points(reading(), lambda x, y: (x - dx, y - dy)), img, MM_PER_PX / 50, 50)
+    assert any("outside the image" in p for p in plan.problems)
+    assert plan.openings[0].swing is None
+
+
 def write_reference(path):
     path.write_text(json.dumps({
         "name": "test", "outline": OUTLINE, "voids": [{"outer": LEFT, "holes": []}, {"outer": RIGHT, "holes": []}],
