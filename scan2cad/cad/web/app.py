@@ -31,7 +31,7 @@ from shapely.ops import unary_union
 
 from scan2cad.cad import agent_agy, agent_cc, ai
 from scan2cad.cad.agent import DATUM_EDIT_OPS, Session, apply_edits, run_agent
-from scan2cad.cad.constrain import constrain, marks, release, set_dimension
+from scan2cad.cad.constrain import constrain, joints, marks, release, set_dimension
 from scan2cad.cad.convert import (Options, Prepared, Result, analyze_prepared, build_datum_model, prepare,
                               result_from_datum,
                               sync_from_datum)
@@ -326,6 +326,7 @@ def _datum_summary(res: Result) -> dict | None:
 def _items(res: Result) -> dict:
     """What can be selected and changed by hand, in mm (y up). Wall ends are where the wall is seen to end."""
     dm, walls = res.datum, []
+    met = joints(dm) if dm is not None else {}
     for w in res.plan.walls:
         (ax, ay), (bx, by), (ux, uy) = w.a, w.b, w.direction
         angled = w.id in dm.free_walls if dm is not None else not w.ortho
@@ -333,7 +334,8 @@ def _items(res: Result) -> dict:
         span = dm.walls.get(w.id) if dm is not None else None
         walls.append({"id": w.id, "a": [ax - ux * past, ay - uy * past], "b": [bx + ux * past, by + uy * past], "thickness": w.thickness,
                       "exterior": w.exterior, "way": "a" if angled else "h" if abs(ux) > abs(uy) else "v",
-                      "axis": span.axis_id if span else None})
+                      "axis": span.axis_id if span else None,
+                      "joints": [j and {"wall": j[0], "corner": j[1]} for j in met.get(w.id, [None, None])]})
     openings = []
     for o in res.plan.openings:
         wall = res.plan.wall(o.wall)
@@ -398,6 +400,7 @@ def summary(jid: str, job: Job) -> dict:
         "dewarped": res.page.dewarped,
         "can_undo": len(job.history) > 0,
         "can_redo": len(job.future) > 0,
+        "changed": job.prep is None and job.original is not None and job.original.to_dict(False) != res.datum.to_dict(False),
         "walls_meta": [
             {"id": w.id, "a": [_r(c) for c in res.to_px(*w.a)], "b": [_r(c) for c in res.to_px(*w.b)],
              "thickness": w.thickness, "exterior": w.exterior}
