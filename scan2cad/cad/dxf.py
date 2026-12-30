@@ -11,11 +11,16 @@ from shapely.geometry import MultiPolygon, Polygon
 from shapely.ops import unary_union
 
 from scan2cad.cad.layers import DEFAULT_LAYERS, Category
-from scan2cad.cad.plan import Opening, Plan, Pt, Wall, wall_solids
+from scan2cad.cad.plan import DimStyle, Opening, Plan, Pt, Wall, wall_solids
 
-# Dimension style for a mm drawing plotted at 1:100: 2.5 mm text, architectural ticks, whole mm.
-DIM_OVERRIDE = {"dimtxt": 250, "dimtsz": 120, "dimexe": 120, "dimexo": 60, "dimgap": 60,
-                "dimdec": 0, "dimtad": 1, "dimlfac": 1.0, "dimpost": "<>"}
+
+def dim_override(style: DimStyle) -> dict:
+    """Dimension style for a drawing in whole mm. Everything goes with the size of the text."""
+    size = style.text_mm / 250
+    ends = ({"dimtsz": 120 * size} if style.marks == "tick"
+            else {"dimtsz": 0, "dimasz": 200 * size, "dimblk": "", "dimblk1": "", "dimblk2": "", "dimldrblk": ""})
+    return ends | {"dimtxt": style.text_mm, "dimexe": 120 * size, "dimexo": 60, "dimgap": 60 * size,
+                   "dimdec": 0, "dimtad": 1, "dimlfac": 1.0, "dimpost": "<>"}
 
 
 def door_frame_width(o: Opening) -> float:
@@ -194,11 +199,13 @@ def plan_to_doc(plan: Plan) -> ezdxf.document.Drawing:
         if len(pl) >= 2:
             msp.add_lwpolyline(pl, dxfattribs=L[Category.OTHER])
 
+    look = dim_override(plan.dim_style)
     for chain in plan.dims:
+        bare = {"dimse1": 1, "dimse2": 1} if math.hypot(*chain.offset) < 1 else {}  # drawn between the walls: no extension lines
         for p, q in zip(chain.points, chain.points[1:]):
             base = (p[0] + chain.offset[0], p[1] + chain.offset[1])
             angle = 0 if abs(q[1] - p[1]) < 1e-6 else 90
-            msp.add_linear_dim(base=base, p1=p, p2=q, angle=angle, dimstyle="EZDXF", override=DIM_OVERRIDE,
+            msp.add_linear_dim(base=base, p1=p, p2=q, angle=angle, dimstyle="EZDXF", override=look | bare,
                                dxfattribs=L[Category.DIMENSION]).render()
     return doc
 

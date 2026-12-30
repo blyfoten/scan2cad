@@ -32,6 +32,7 @@ from shapely.ops import unary_union
 from scan2cad.cad import agent_agy, agent_cc, ai
 from scan2cad.cad.agent import DATUM_EDIT_OPS, Session, apply_edits, run_agent
 from scan2cad.cad.constrain import constrain, joints, marks, release, set_dimension
+from scan2cad.cad.dimensions import dimensions
 from scan2cad.cad.convert import (Options, Prepared, Result, analyze_prepared, build_datum_model, prepare,
                               result_from_datum,
                               sync_from_datum)
@@ -238,11 +239,18 @@ def overlay(res: Result) -> dict:
         layers[Category.TEXT.value].append({"type": "text", "text": t.text, "at": px(t.pos),
                                             "size": _r(t.height / res.scale.mean), "angle": t.angle})
     layers[Category.OTHER.value] = [{"type": "lines", "segs": [[px(p) for p in pl] for pl in plan.lines]}] if plan.lines else []
-    for chain in plan.dims:
+    if res.direct:  # those that are not in the DXF too, so that they can be switched on
+        drawn = [(d.chain(), d) for d in dimensions(res.datum, plan)]
+    else:
+        drawn = [(chain, None) for chain in plan.dims]
+    for chain, d in drawn:
         p, q = chain.points[0], chain.points[-1]
         off = chain.offset
+        across = 1 if abs(p[1] - q[1]) < 1e-6 else 0
         layers[Category.DIMENSION.value].append({
-            "type": "dim", "p": px((p[0] + off[0], p[1] + off[1])), "q": px((q[0] + off[0], q[1] + off[1])),
+            "type": "dim", "id": chain.id, "shown": d.shown if d else True, "constraint": d and d.constraint, "role": d and d.role,
+            "mm": math.dist(p, q), "ends": sorted((p[1 - across], q[1 - across])), "across": across, "line": p[across] + off[across],
+            "span": list(d.span) if d else [p[across]] * 2, "p": px((p[0] + off[0], p[1] + off[1])), "q": px((q[0] + off[0], q[1] + off[1])),
             "e1": [px(p), px((p[0] + off[0], p[1] + off[1]))], "e2": [px(q), px((q[0] + off[0], q[1] + off[1]))],
             "label": f"{round(math.dist(p, q)):,}".replace(",", " ")})
     return layers
@@ -407,6 +415,7 @@ def summary(jid: str, job: Job) -> dict:
             for w in plan.walls
         ],
         "items": _items(res),
+        "dim_style": asdict(plan.dim_style),
         "ai": {"enabled": job.opts.use_ai, "ok": res.ai is not None, "error": res.ai_error,
                "drawing_type": (res.ai or {}).get("drawing_type"), "notes": (res.ai or {}).get("notes")},
         "rooms": [{"name": r.name, "area": round(Polygon(r.polygon).area / 1e6, 1),

@@ -27,7 +27,7 @@ import numpy as np
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-from scan2cad.cad import ai, constrain, plan_edit
+from scan2cad.cad import ai, constrain, dimensions, plan_edit
 from scan2cad.cad.convert import (Options, Params, Prepared, Result, add_dimensions, add_rooms, analyze_prepared,
                               build_datum_model, merge_words, prepare, r5, sync_from_datum, sync_from_scene)
 from scan2cad.cad.datum import DatumConstraint, DatumModel, FaceRef, Provenance, ZoneDivider, parse_length_mm
@@ -968,6 +968,13 @@ def _edit_direct(res: Result, a: dict, by: str) -> str:
             return f"{op} NOT done: {e}"
         sync_from_datum(res)
         return note
+    if by == "user" and op in dimensions.OPS:
+        try:
+            note = dimensions.edit(dm, a, by)
+        except plan_edit.EditError as e:
+            return f"{op} NOT done: {e}"
+        sync_from_datum(res)
+        return note
     known, saved = set(dm.constraints), deepcopy(dm.__dict__)
     if decides and op == "modify_constraint":
         value = parse_length_mm(a["values_mm"][0])
@@ -995,6 +1002,8 @@ def _edit_direct(res: Result, a: dict, by: str) -> str:
         dm.__dict__.update(saved)
         sync_from_datum(res)
         return f"{op} NOT done: {e}"
+    if op == "add_constraint":  # a person who adds a dimension wants to see it
+        dimensions.edit(dm, {"op": "show_dimension", "id": cid, "shown": True}, by)
     sync_from_datum(res)
     return note + plan_edit.axis_shifts(dm, before)
 
