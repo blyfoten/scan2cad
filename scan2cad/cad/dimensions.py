@@ -73,6 +73,12 @@ def dimensions(dm: DatumModel, plan: Plan) -> list[Dimension]:
     whole = {"v": 1, "h": 0}
     building = {o: (min(b[i] for b in boxes), max(b[i + 2] for b in boxes)) if boxes else None for o, i in whole.items()}
     reach = {w.id: (lo, hi) for o in "vh" for w, _, _, lo, hi in _spans(dm, o)}
+    everything = {}
+    for o in whole:
+        for w, _, _, lo, hi in _spans(dm, o):
+            for known, key in ((reach, w.axis_id), (everything, o)):  # an axis reaches as far as its walls
+                a, b = known.get(key, (lo, hi))
+                known[key] = min(a, lo), max(b, hi)
     for c in sorted(dm.constraints.values(), key=lambda c: (not (v := dm.dim_views.get(c.id)) or not v.shown, c.derived)):
         if c.kind != "distance" or c.construction or len(c.stops) != 2 or c.orientation not in whole or any(
                 s.target_id not in (dm.axes if s.kind == "axis" else dm.walls) for s in c.stops):
@@ -87,13 +93,11 @@ def dimensions(dm: DatumModel, plan: Plan) -> list[Dimension]:
                 same.constraint, same.role = c.id, role
             same.also.append(c.id)
             continue
-        near = [reach[s.target_id] for s in c.stops if s.target_id in reach]
-        if not near:
-            continue
+        around = building[c.orientation] or everything.get(c.orientation, (0.0, 0.0))
+        near = [reach.get(s.target_id, around) for s in c.stops]
         span = tuple(sorted((max(lo for lo, _ in near), min(hi for _, hi in near))))
         number = int(re.sub(r"\D", "", c.id) or 0)
         spread = (0.2 + 0.6 * (number * 0.382 % 1) - 0.5) * (span[1] - span[0])  # so that they can be told apart
-        around = building[c.orientation] or span
         line, shown = _place(dm, c.id, span, around, DimView(False, "inside", spread))
         out.append(Dimension(c.id, c.orientation, ends, span, line, shown, c.id, role=role, building=around))
     return out

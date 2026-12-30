@@ -6,8 +6,9 @@ import ezdwg
 import ezdxf
 import pytest
 
-from scan2cad.cad.convert import result_from_datum
-from scan2cad.cad.datum import DatumModel
+from scan2cad.cad import constrain
+from scan2cad.cad.convert import result_from_datum, sync_from_datum
+from scan2cad.cad.datum import Axis, DatumConstraint, DatumModel, FaceRef
 from scan2cad.cad.dimensions import dimensions
 from scan2cad.cad.dwg import write_plan
 from scan2cad.cad.dxf import plan_to_doc
@@ -138,3 +139,22 @@ def test_a_plan_keeps_its_dimensions_in_json(house, tmp_path):
     house.res.plan.to_json(tmp_path / "p.json")
     again = Plan.from_json(tmp_path / "p.json")
     assert (again.dims, again.dim_style) == (house.res.plan.dims, house.res.plan.dim_style)
+
+
+def test_dimensions_between_axes_can_be_drawn_and_changed(house):
+    """Traced dimensions, and construction ones to an axis that carries no wall, hang on axes."""
+    dm = house.res.datum
+    outer, inner = (dm.walls[w].axis_id for w in ("W3", "M"))
+    dm.axes["X99"] = Axis("X99", "v", dm.axes[inner].pos_mm + 1000)
+    constrain.release(dm)
+    mm = dm.axes[inner].pos_mm - dm.axes[outer].pos_mm
+    dm.constraints["C98"] = DatumConstraint("C98", "distance", "v", "hard", [FaceRef("axis", outer), FaceRef("axis", inner)], [mm])
+    constrain.constrain(dm)
+    sync_from_datum(house.res)
+    assert dims(house)["C98"]["mm"] == pytest.approx(mm, abs=0.1) and not dims(house)["C98"]["shown"]
+    bare = next(c.id for c in dm.constraints.values() if c.construction and "X99" in [s.target_id for s in c.stops])
+    for did in ("C98", bare):
+        assert "is shown" in house.edit(op="show_dimension", id=did, shown=True)["edit_notes"][0]
+    assert len(drawn(house)) == 4
+    house.edit(op="set_dimension", id="C98", value=4000)
+    assert dims(house)["C98"]["mm"] == pytest.approx(4000, abs=0.1) and exactly_constrained(house.res.datum)
