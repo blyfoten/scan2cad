@@ -16,6 +16,7 @@ from scan2cad.cad.dwg import write_plan
 from scan2cad.cad.dxf import plan_to_doc
 from scan2cad.cad.from_walls import plan_from_walls
 from scan2cad.cad.plan import Plan, Wall
+from scan2cad.cad.plan_edit import visible_ends
 from test_constrain import exactly_constrained
 from test_hand_edits import App, app, reading, traced  # noqa: F401
 
@@ -174,3 +175,15 @@ def test_a_new_dimension_is_drawn_where_it_was_put_and_moves_nothing(house):
     assert list(dims(house)) == ["width", "depth"]  # one step
     house.edit(**act, mm=4000)
     assert 4000 in drawn(house) and exactly_constrained(house.res.datum)
+
+
+@pytest.mark.parametrize("exact, clear", [(False, 4350), (True, 4250)])
+def test_a_wall_of_a_typed_length_keeps_it_near_another_wall(house, exact, clear):
+    dm = house.res.datum
+    start, known = dm.wall_face_mm("M", "center"), set(dm.walls)
+    (x0, y0), (x1, y1) = dm.transform.to_px(start, 4000), dm.transform.to_px(start + 50 + 4250, 4000)  # 100 mm short of the outer wall
+    house.edit(op="add_wall", x0=x0, y0=y0, x1=x1, y1=y1, thickness_mm=100, snap_to_ink=False, exact_end=exact)
+    dm = house.res.datum
+    (new,) = set(dm.walls) - known
+    end = min(visible_ends(dm, new)[1][0], dm.wall_face_mm("W1", "neg"))
+    assert end - dm.wall_face_mm("M", "pos") == pytest.approx(clear, abs=0.6) and exactly_constrained(dm)

@@ -56,10 +56,15 @@ function lineUp(v, i, thickness, guides) {
   return to;
 }
 
-// How much of a wall is hidden inside the wall it stands on, so that lengths are what can be measured in the room.
-function hiddenIn(p, i, thickness) {
-  const w = job.items.walls.find(o => level(o) && along(o) !== i && Math.abs(band(o).c - p[i]) < 1 && band(o).lo + thickness < p[1 - i] && p[1 - i] < band(o).hi - thickness);
-  return w ? w.thickness / 2 : 0;
+// How much of a wall that leaves p in direction u is hidden inside the wall it stands on, so that lengths are what can be measured
+// in the room. Nothing at a corner: there it is measured from the middle.
+function hiddenIn(p, u, thickness) {
+  let most = 0;
+  for (const w of job.items.walls) {
+    const v = unit(w.a, w.b), d = minus(p, w.a), s = dot(d, v), lean = Math.abs(v[0] * u[1] - v[1] * u[0]);
+    if (lean > 0.1 && Math.abs(v[0] * d[1] - v[1] * d[0]) < 1 && s > thickness && s < Math.hypot(...minus(w.b, w.a)) - thickness) most = Math.max(most, w.thickness / 2 / lean);
+  }
+  return most;
 }
 
 function wallStart(p, free, thickness) {
@@ -79,24 +84,26 @@ function wallEnd(from, p, free, thickness) {
   if (!free) degrees = Math.abs(degrees - square) < 10 ? square : node ? degrees : Math.abs(degrees - half) < 4 ? half : Math.round(degrees);
   const straight = degrees % 90 === 0;
   if (!straight) {
-    if (node) return { q: node, guides, mm: Math.hypot(...d), meets: true };
-    const u = [Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)];
+    const u = [Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)], start = hiddenIn(from, u, thickness);
+    if (node) return { q: node, guides, mm: Math.hypot(...d) - start - hiddenIn(node, u, thickness), degrees: round(degrees), meets: true };
     let s = dot(d, u), meets = false;
     const w = typed === null && !free && wallUnder(plus(from, u, s), 6), i = w && level(w) ? along(w) : null;
     if (i !== null && Math.abs(u[1 - i]) > 0.1) { s = (band(w).c - from[1 - i]) / u[1 - i]; meets = true; }
-    else if (typed !== null) s = typed;
-    else if (!free) s = Math.round(s / STEP) * STEP;
-    return { q: plus(from, u, s), guides, mm: s, degrees, meets };
+    else if (typed !== null) s = start + typed;
+    else if (!free) s = start + Math.round((s - start) / STEP) * STEP;
+    const q = plus(from, u, s);
+    return { q, guides, mm: s - start - (meets ? hiddenIn(q, u, thickness) : 0), degrees, meets };
   }
-  const i = square % 180 === 0 ? 0 : 1, out = Math.sign(d[i]) || 1, start = hiddenIn(from, i, thickness);
+  const i = square % 180 === 0 ? 0 : 1, out = Math.sign(d[i]) || 1, u = i ? [0, out] : [out, 0], start = hiddenIn(from, u, thickness);
   let v = typed !== null ? from[i] + out * (start + typed) : from[i] + d[i];
   const near = (o) => Math.min(Math.abs(v - band(o).c), Math.abs(v - (band(o).c - out * o.thickness / 2)));
   const wall = crossingWalls(i, from[1 - i]).filter(o => (band(o).c - from[i]) * out > thickness)
-    .filter(o => near(o) <= Math.max(JOIN, o.thickness / 2 + 50, typed === null && !free ? reach(8) : 0)).sort((a, b) => near(a) - near(b))[0];
+    .filter(o => typed !== null ? Math.abs(v - band(o).c) <= o.thickness / 2 + 1  // a typed length stays as it is, also just short of a wall
+      : near(o) <= Math.max(JOIN, o.thickness / 2 + 50, free ? 0 : reach(8))).sort((a, b) => near(a) - near(b))[0];
   if (wall) v = band(wall).c;
   else if (typed === null && !free) v = lineUp(v, i, thickness, guides) ?? from[i] + out * (start + Math.round((Math.abs(v - from[i]) - start) / STEP) * STEP);
   const q = i ? [from[0], v] : [v, from[1]];
-  return { q, guides, mm: Math.abs(v - from[i]) - start - (wall ? hiddenIn(q, i, thickness) : 0), meets: !!wall, straight: true };
+  return { q, guides, mm: Math.abs(v - from[i]) - start - (wall ? hiddenIn(q, u, thickness) : 0), meets: !!wall, straight: true, exact: typed !== null };
 }
 
 // ---------- something on a wall, with its distances along it ----------
@@ -228,7 +235,7 @@ const TOOLS = {
       g.dot(draft.from);
       g.dot(x.q, x.meets);
       const u = unit(draft.from, x.q), mid = [(draft.from[0] + x.q[0]) / 2, (draft.from[1] + x.q[1]) / 2], n = Math.abs(u[0]) > 0.7 ? [0, 1] : [1, 0];
-      g.label(plus(mid, n, x.thickness / 2 + reach(n[0] ? 30 : 14)), `${spaced(x.mm)}${x.straight ? "" : `  ${round(Math.abs(x.degrees ?? Math.atan2(u[1], u[0]) * 180 / Math.PI))}°`}`);
+      g.label(plus(mid, n, x.thickness / 2 + reach(n[0] ? 30 : 14)), `${spaced(x.mm)}${x.straight ? "" : `  ${round(Math.abs(x.degrees))}°`}`);
     },
     async click(x) {
       if (!draft) { draft = { from: x.p, steered: x.node || x.wall || x.guides.length || x.free }; return; }
@@ -237,7 +244,7 @@ const TOOLS = {
       const [a, b] = [toPx(from), toPx(x.q)], known = new Set(job.items.walls.map(w => w.id)), was = draft;
       // The drawn line below may move the wall a little sideways, but not when it is placed against something else or by hand.
       const out = await runEdit([{ op: "add_wall", x0: a[0], y0: a[1], x1: b[0], y1: b[1], thickness_mm: x.thickness, exterior: toolCfg.exterior,
-                                   orthogonal: !!x.straight, snap_to_ink: !was.steered && !x.free && !x.meets }]);
+                                   orthogonal: !!x.straight, exact_end: !!x.exact, snap_to_ink: !was.steered && !x.free && !x.meets }]);
       if (tool !== "wall") return;
       if (!out) { draft = was; return; }
       const made = job.items.walls.find(w => !known.has(w.id));
