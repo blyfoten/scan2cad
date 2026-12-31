@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import math
 import os
@@ -23,7 +24,7 @@ import cv2
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, FiniteFloat
 from shapely.geometry import Point, Polygon
@@ -59,7 +60,18 @@ STATIC = Path(__file__).parent / "static"
 MAX_JOBS = 20  # open at the same time; the others are only on disk
 
 app = FastAPI(title="scan2cad")
-app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+class Fresh(StaticFiles):
+    """Without this a browser may go on with an old script after an update, together with the new page."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"  # ask every time; the answer is short when nothing has changed
+        return response
+
+
+app.mount("/static", Fresh(directory=STATIC), name="static")
 
 
 @dataclass
@@ -431,7 +443,10 @@ def summary(jid: str, job: Job) -> dict:
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html")
+    page = (STATIC / "index.html").read_text(encoding="utf-8")
+    # A new address for a new script also gets round copies that browsers kept from before they had to ask.
+    version = hashlib.sha256((STATIC / "edit.js").read_bytes()).hexdigest()[:12]
+    return HTMLResponse(page.replace("/static/edit.js", f"/static/edit.js?v={version}"), headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/plan")

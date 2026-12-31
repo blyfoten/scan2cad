@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 
 import pytest
@@ -252,3 +253,12 @@ def test_an_end_can_move_without_the_walls_in_line():
         now = walls(app)
         moved = {k for k in same if abs(now[k]["a"][1] - items[k]["a"][1]) > 1}
         assert len(same) == 2 and moved == ({l["id"]} if alone else set(same))
+
+
+def test_an_update_reaches_browsers_that_have_the_old_script():
+    client = TestClient(web.app)
+    page = client.get("/")
+    script = re.search(r'src="(/static/edit\.js\?v=\w+)"', page.text)[1]
+    for r in (page, client.get(script), client.get("/static/view3d.js")):
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    assert client.get(script, headers={"If-None-Match": client.get(script).headers["etag"]}).status_code == 304
