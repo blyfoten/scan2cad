@@ -80,13 +80,23 @@
   #panel3d label.h3d input { text-align: right; }
   #status3d { position: absolute; left: 12px; bottom: 12px; max-width: calc(100% - 24px); padding: 4px 10px; border-radius: 8px; font-size: 12.5px;
               background: color-mix(in srgb, var(--panel) 90%, transparent); pointer-events: none; }
-  #editbar { position: absolute; left: 12px; top: 12px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
+  #editbar { position: absolute; left: 12px; top: 12px; display: flex; gap: 4px 10px; align-items: center; flex-wrap: wrap;
              background: color-mix(in srgb, var(--panel) 94%, transparent); border: 1px solid var(--line);
-             border-radius: 10px; padding: 6px 8px; box-shadow: 0 2px 10px rgba(0,0,0,.08); max-width: calc(100% - 24px); }
-  #editbar button { padding: 4px 9px; font-size: 12.5px; }
-  #editbar button.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
-  #editbar select, #editbar input[type=text] { font: inherit; font-size: 12px; padding: 3px 6px; border: 1px solid var(--line);
-                                               border-radius: 6px; background: var(--panel); color: var(--ink); }
+             border-radius: 10px; padding: 4px; box-shadow: 0 2px 10px rgba(0,0,0,.08); max-width: calc(100% - 116px); }
+  #editbar .tools { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
+  #editbar button { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 52px; padding: 5px 6px 4px;
+                    font-size: 11px; line-height: 1.2; border-color: transparent; background: none; }
+  #editbar button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+  #editbar button:hover:not(:disabled):not(.active) { background: var(--bg); }
+  #editbar button.active { background: var(--accent); color: var(--accent-ink); }
+  #editbar .sep { width: 1px; height: 32px; background: var(--line); margin: 0 4px; }
+  #toolopts { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 0 6px; }
+  #toolopts:empty { display: none; }
+  #toolopts select, #toolopts input { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); }
+  #toolopts input { width: 62px; }
+  #hint { position: absolute; left: 12px; bottom: 12px; max-width: min(620px, calc(100% - 190px)); padding: 5px 10px; border-radius: 8px; font-size: 12.5px;
+          background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--line); pointer-events: none; }
+  @media (max-width: 900px) { #editbar button { min-width: 34px; } #editbar button span { display: none; } }
   .segrow { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 0; font-size: 12px;
             border-bottom: 1px dashed var(--line); }
   .segrow:last-child { border-bottom: 0; }
@@ -104,7 +114,9 @@
   .dprio.soft { border-color: #d97706; color: #b45309; }
   .dprio.reference { border-color: var(--muted); color: var(--muted); }
   #viewer.editing { cursor: crosshair; }
-  #dimbox { position: absolute; transform: translate(-50%, -50%); width: 84px; text-align: center; font: 600 14px ui-monospace, Consolas, monospace;
+  #lenbox { position: absolute; width: 96px; }
+  #dimbox { position: absolute; transform: translate(-50%, -50%); width: 84px; }
+  #dimbox, #lenbox { text-align: center; font: 600 14px ui-monospace, Consolas, monospace;
             padding: 3px 6px; border: 2px solid var(--accent); border-radius: 6px; background: var(--panel); color: var(--ink); }
   aside { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 14px 16px 24px; }
   aside section { padding: 12px 0; border-bottom: 1px solid var(--line); }
@@ -187,15 +199,20 @@
     </div>
     <div id="busy"><div><div class="spinner"></div><div id="busytext">Reading the drawing…</div></div></div>
     <div id="editbar" class="hidden">
-      <button data-tool="select" class="active" title="Click to select, drag what is selected; drag anywhere else to move the view (Esc)">Select</button>
-      <button data-tool="wall" title="Click two points to add an ink-snapped wall">+ Wall</button>
-      <button data-tool="opening" title="Click on a wall to add a door, window or sliding door">+ Opening</button>
-      <button data-tool="fixture" title="Click near a wall to place a wardrobe, counter or stair">+ Fixture</button>
-      <button data-tool="dim" title="Click two walls to lock an exact distance (mm) with the solver">Dim</button>
-      <button data-tool="delete" title="Click a wall, door, window or fixture to remove it">Delete</button>
-      <span id="toolopts" class="row small"></span>
-      <button id="undobtn" disabled title="Undo last edit (Ctrl+Z)">Undo</button>
-      <button id="redobtn" disabled title="Do it again (Ctrl+Y)">Redo</button>
+      <div class="tools" role="toolbar" aria-label="Tools">
+        <button data-tool="select" class="active" title="Click to select, drag what is selected; drag anywhere else to move the view (V)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3l12 10-5.4.6 3 6-2.4 1.2-3-6L6 18.5z"/></svg><span>Select</span></button>
+        <button data-tool="wall" title="Draw walls from corner to corner (W)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4h16v5H9v11z"/><path d="M4 9h5V4M4 14.5h5M14.5 4v5"/></svg><span>Wall</span></button>
+        <button data-tool="door" title="Put a door in a wall (D)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h4M17 20h4M7 20V6"/><path d="M7 6a14 14 0 0 1 10 14" stroke-dasharray="2.5 2.5"/></svg><span>Door</span></button>
+        <button data-tool="window" title="Put a window in a wall (N)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9h4M2 15h4M18 9h4M18 15h4"/><path d="M6 8h12v8H6zM6 12h12"/></svg><span>Window</span></button>
+        <button data-tool="fixture" title="Place wardrobes, a counter, a stair or something else (F)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18v10H3zM9 7v10M15 7v10"/></svg><span>Fixture</span></button>
+        <button data-tool="dim" title="Lock the distance between two walls (I)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14M20 5v14M4 12h16"/><path d="M7 9l-3 3 3 3M17 9l3 3-3 3"/></svg><span>Dimension</span></button>
+        <button data-tool="measure" title="Measure between two points without adding anything (M)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15.5L15.5 3 21 8.5 8.5 21z"/><path d="M7 11.5l2 2M10 8.5l3 3M13 5.5l2 2"/></svg><span>Measure</span></button>
+        <button data-tool="delete" title="Click what you want to remove (X)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 19l-4.5-4.5L13 5l7 7-7 7zM8.5 9.5l7 7M6 19h14"/></svg><span>Erase</span></button>
+        <i class="sep"></i>
+        <button id="undobtn" disabled title="Undo the last change (Ctrl+Z)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5L4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11h-4"/></svg><span>Undo</span></button>
+        <button id="redobtn" disabled title="Do it again (Ctrl+Y)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5l4 4-4 4M20 9H10a5.5 5.5 0 0 0 0 11h4"/></svg><span>Redo</span></button>
+      </div>
+      <span id="toolopts" class="small"></span>
     </div>
     <div id="view3d" class="hidden">
       <details id="panel3d" open>
@@ -216,6 +233,7 @@
       </details>
       <div id="status3d"></div>
     </div>
+    <div id="hint" class="hidden"></div>
     <div id="toast" class="note hidden" role="status"></div>
     <button id="toggle3d" class="hidden">3D view</button>
     <div id="zoombar" class="hidden"><button id="zin">+</button><button id="zout">−</button><button id="zfit">Fit</button></div>
@@ -243,9 +261,10 @@ let residualMode = false;
 let showAxes = false;
 let showMarks = false;  // the constraints layer
 let fixedSide = "start";
-let tool = "select";      // "select" | "wall" | "opening" | "fixture" | "dim" | "delete"
-let draft = null;         // in-progress interactive CAD click state
-let toolCfg = { thick: 95, exterior: false, openKind: "door", module: "ID-9M", fixKind: "wardrobe_row", fixCount: 4 };
+let tool = "select";      // or one of TOOLS in tools.js
+let draft = null;         // what the first clicks of a tool gave
+let toolCfg = { exterior: false, inner: null, outer: null, doorKind: "door", sizes: { door: "910", window: "1200", sliding_door: "1800", garage_door: "2500", opening: "900" },
+                fixKind: "wardrobe_row", fixSizes: {}, dimFaces: "inside" };  // inner and outer: thickness, that of most walls until it is changed
 
 // ---------- upload ----------
 $("open").onclick = $("open2").onclick = () => $("file").click();
@@ -432,7 +451,7 @@ function show(data, fresh) {
   if (on3d) load3d(!fresh);
   $("undobtn").disabled = !data.can_undo;
   $("redobtn").disabled = !data.can_redo;
-  if (fresh) { sel = null; blamed.clear(); $("toast").classList.add("hidden"); }
+  if (fresh) { sel = draft = null; toolCfg.inner = toolCfg.outer = null; closeLength(); mouse = null; blamed.clear(); $("toast").classList.add("hidden"); }
   keepSelection();
   renderToolOpts();
   $("planpick").classList.toggle("hidden", !(data.plans?.length > 1));
@@ -634,20 +653,8 @@ function draw() {
     for (const p of [calib.p1, calib.p2].filter(Boolean)) el("circle", { cx: p[0], cy: p[1], r, fill: "var(--accent)" }, g);
     if (calib.p1 && calib.p2) el("line", { x1: calib.p1[0], y1: calib.p1[1], x2: calib.p2[0], y2: calib.p2[1], stroke: "var(--accent)", "stroke-width": 2 / view.k }, g);
   }
-  if (draft) {
-    const g = el("g", {}, svg);
-    const r = 5 / view.k;
-    if (draft.p1) el("circle", { cx: draft.p1[0], cy: draft.p1[1], r, fill: "var(--accent)" }, g);
-    if (draft.p1 && draft.cur) {
-      el("line", { x1: draft.p1[0], y1: draft.p1[1], x2: draft.cur[0], y2: draft.cur[1],
-                   stroke: "var(--accent)", "stroke-width": 2.5 / view.k, "stroke-dasharray": `${6 / view.k},${4 / view.k}` }, g);
-    }
-    if (draft.wallA) {
-      const w = (job.walls_meta || []).find(x => x.id === draft.wallA);
-      if (w) el("line", { x1: w.a[0], y1: w.a[1], x2: w.b[0], y2: w.b[1], stroke: "var(--accent)", "stroke-width": 4 / view.k }, g);
-    }
-  }
   drawEdit();
+  drawTool();
 }
 
 function fmtScale(s) { return s.toFixed(s < 1 ? 4 : 3); }
@@ -753,7 +760,7 @@ function renderSide() {
               <span class="muted">mm · err ${c.residual_mm >= 0 ? "+" : ""}${c.residual_mm}</span>
             </div>
           </div>`).join("")}</div>`
-        : `<div class="small muted" style="margin-top:6px">No witness dimension chains bound yet. Use the Dim tool or AI agent to add constraints.</div>`}
+        : `<div class="small muted" style="margin-top:6px">No witness dimension chains bound yet. Use the Dimension tool or AI agent to add constraints.</div>`}
       ${j.datum.thickness_classes?.length ? `
         <details style="margin-top:8px"><summary>Wall thickness classes (${j.datum.thickness_classes.length})</summary>
           <div style="margin-top:6px">${j.datum.thickness_classes.map(tc => `
@@ -895,7 +902,7 @@ function renderSide() {
     const s = job.residual.unexplained_segments[+btn.dataset.wallSeg];
     if (!s) return;
     runEdit([{ op: "add_wall", x0: s.p0_px[0], y0: s.p0_px[1], x1: s.p1_px[0], y1: s.p1_px[1],
-               thickness_mm: toolCfg.thick, exterior: false, snap_to_ink: true }]);
+               thickness_mm: usualThickness(false), exterior: false, snap_to_ink: true }]);
   });
   $("calbtn").onclick = () => { calib = calib ? null : {}; viewer.classList.toggle("calibrating", !!calib); renderSide(); draw(); };
   if ($("resetbtn")) $("resetbtn").onclick = () => rescale(`/api/jobs/${job.id}/reset-scale`, null);
@@ -991,7 +998,7 @@ function apply() { $("stage").style.transform = `translate(${view.x}px, ${view.y
 function fit() {
   if (!job) return;
   const r = viewer.getBoundingClientRect();
-  const bar = 56;  // the toolbar must not cover the dimensions at the top
+  const bar = 72;  // the toolbar must not cover the dimensions at the top
   view.k = Math.min(r.width / job.width * 0.95, (r.height - bar) / job.height * 0.97);
   view.x = (r.width - job.width * view.k) / 2;
   view.y = bar + (r.height - bar - job.height * view.k) / 2;
@@ -1016,16 +1023,6 @@ $("zfit").onclick = fit;
 window.addEventListener("resize", () => job && fit());
 
 // ---------- interactive parametric CAD editing ----------
-function setTool(t) {
-  tool = t;
-  draft = null;
-  if (t !== "select" && calib) { calib = null; viewer.classList.remove("calibrating"); renderSide(); }
-  viewer.classList.toggle("editing", t !== "select");
-  $("editbar").querySelectorAll("button[data-tool]").forEach(b => b.classList.toggle("active", b.dataset.tool === t));
-  renderToolOpts();
-  draw();
-}
-$("editbar").querySelectorAll("button[data-tool]").forEach(b => b.onclick = () => setTool(b.dataset.tool));
 $("undobtn").onclick = () => job?.can_undo && send("undo", {}, "Undoing…");
 $("redobtn").onclick = () => job?.can_redo && send("redo", {}, "Redoing…");
 window.addEventListener("keydown", (e) => {
@@ -1035,52 +1032,9 @@ window.addEventListener("keydown", (e) => {
   if (command && (key === "y" || key === "z" && e.shiftKey)) { e.preventDefault(); $("redobtn").click(); }
   if (e.key === "Escape") {
     if (grip) gripCancel();
-    else { select(null); setTool("select"); }
+    else if (!toolBack()) { select(null); setTool("select"); }
   }
 });
-
-function renderToolOpts() {
-  const elOpts = $("toolopts");
-  if (!elOpts) return;
-  if (tool === "wall") {
-    elOpts.innerHTML = `<select id="optThick"><option value="95" ${toolCfg.thick===95?"selected":""}>95 mm</option>
-      <option value="120" ${toolCfg.thick===120?"selected":""}>120 mm</option>
-      <option value="145" ${toolCfg.thick===145?"selected":""}>145 mm</option>
-      <option value="350" ${toolCfg.thick===350?"selected":""}>350 mm</option></select>
-      <label class="toggle small"><input type="checkbox" id="optExt" ${toolCfg.exterior?"checked":""}> ext</label>`;
-    $("optThick").onchange = (e) => { toolCfg.thick = +e.target.value; };
-    $("optExt").onchange = (e) => { toolCfg.exterior = e.target.checked; };
-  } else if (tool === "opening") {
-    elOpts.innerHTML = `<select id="optO"><option value="door" ${toolCfg.openKind==="door"?"selected":""}>Door</option>
-      <option value="window" ${toolCfg.openKind==="window"?"selected":""}>Window</option>
-      <option value="sliding_door" ${toolCfg.openKind==="sliding_door"?"selected":""}>Sliding</option>
-      <option value="garage_door" ${toolCfg.openKind==="garage_door"?"selected":""}>Garage</option></select>
-      <input type="text" id="optMod" value="${esc(toolCfg.module)}" style="width:78px" title="Swedish module (9M, 10/15, 30M) or mm">`;
-    $("optO").onchange = (e) => { toolCfg.openKind = e.target.value; };
-    $("optMod").onchange = (e) => { toolCfg.module = e.target.value; };
-  } else if (tool === "fixture") {
-    elOpts.innerHTML = `<select id="optF"><option value="wardrobe_row">Wardrobes</option><option value="counter">Counter 600</option>
-      <option value="appliance_row">Appliances</option><option value="stair">Stair</option><option value="chimney">Chimney</option></select>`;
-    $("optF").value = toolCfg.fixKind;
-    $("optF").onchange = (e) => { toolCfg.fixKind = e.target.value; };
-  } else if (tool === "dim") {
-    elOpts.innerHTML = `<span class="muted">${draft?.wallA ? `Selected ${draft.wallA} → click 2nd wall` : "Click 1st wall"}</span>`;
-  } else {
-    elOpts.innerHTML = "";
-  }
-}
-
-function nearestWall(p) {
-  let best = null, bestD = 25 / view.k + 12;
-  for (const w of (job?.walls_meta || [])) {
-    const [x1, y1] = w.a, [x2, y2] = w.b;
-    const dx = x2 - x1, dy = y2 - y1, l2 = dx * dx + dy * dy || 1;
-    const t = Math.max(0, Math.min(1, ((p[0] - x1) * dx + (p[1] - y1) * dy) / l2));
-    const d = Math.hypot(p[0] - (x1 + t * dx), p[1] - (y1 + t * dy));
-    if (d < bestD) { bestD = d; best = w; }
-  }
-  return best;
-}
 
 let drag = null;
 function pagePoint(e) {
@@ -1089,7 +1043,7 @@ function pagePoint(e) {
 }
 viewer.addEventListener("pointercancel", () => { drag = null; viewer.classList.remove("dragging"); if (grip && !working) gripCancel(); });
 viewer.addEventListener("pointerdown", (e) => {
-  if (!job || on3d || e.target.closest("#zoombar, #editbar, #toggle3d")) return;
+  if (!job || on3d || e.target.closest("#zoombar, #editbar, #toggle3d, #lenbox")) return;
   if (!$("stage").contains(e.target) && e.target !== viewer) return;
   document.activeElement?.blur?.();  // so that the Delete and arrow keys reach the drawing
   if (!gripStart(pagePoint(e), e)) drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false };
@@ -1099,12 +1053,7 @@ viewer.addEventListener("pointermove", (e) => {
   if (!job || working) return;
   const p = pagePoint(e);
   if (grip) return gripMove(p, e);
-  if (tool === "wall" && draft?.p1) {
-    // Ortho preview snap when near horizontal or vertical.
-    const dx = Math.abs(p[0] - draft.p1[0]), dy = Math.abs(p[1] - draft.p1[1]);
-    draft.cur = dx < 0.12 * dy ? [draft.p1[0], p[1]] : (dy < 0.12 * dx ? [p[0], draft.p1[1]] : p);
-    draw();
-  }
+  if (!drag?.moved) toolMove(p, e);
   if (!drag) return hover(p, e);
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   if (Math.abs(dx) + Math.abs(dy) > 3) { drag.moved = true; viewer.style.cursor = ""; viewer.classList.add("dragging"); }
@@ -1123,31 +1072,8 @@ viewer.addEventListener("pointerup", (e) => {
   const mark = tool === "select" && markAt(p);
   if (mark) { select({ type: "dim", id: mark.id }); return startTyping(); }
   if (tool === "select") { select(hit(toMm(p))); return hover(p, e); }
-  if (tool === "wall") {
-    if (!draft?.p1) { draft = { p1: p, cur: p }; draw(); }
-    else {
-      const q = draft.cur || p;
-      runEdit([{ op: "add_wall", x0: draft.p1[0], y0: draft.p1[1], x1: q[0], y1: q[1],
-                 thickness_mm: toolCfg.thick, exterior: toolCfg.exterior, snap_to_ink: true }]);
-    }
-  } else if (tool === "opening") {
-    runEdit([{ op: "add_opening", kind: toolCfg.openKind, x: p[0], y: p[1], module: toolCfg.module }]);
-  } else if (tool === "fixture") {
-    runEdit([{ op: "place_fixture", kind: toolCfg.fixKind, x: p[0], y: p[1], count: toolCfg.fixCount, length_mm: 1800, depth_mm: 600 }]);
-  } else if (tool === "delete") {
-    const found = hit(toMm(p));
-    if (found && found.type !== "room") runEdit([removal(found)]);
-  } else if (tool === "dim") {
-    const w = nearestWall(p);
-    if (!w) return;
-    if (!draft?.wallA) { draft = { wallA: w.id }; renderToolOpts(); draw(); }
-    else if (draft.wallA !== w.id) {
-      const val = prompt(`Exact distance (mm) between ${draft.wallA} and ${w.id} (center-to-center):`, centresApart(draft.wallA, w.id));
-      const mm = val ? +val : 0;
-      if (mm > 0) runEdit([{ op: "add_constraint", kind: "distance", wall_a: draft.wallA, face_a: "center", wall_b: w.id, face_b: "center", mm }]);
-      else { draft = null; renderToolOpts(); draw(); }
-    }
-  }
+  toolMove(p, e);
+  toolClick();
 });
 
 // ---------- 3D view ----------
@@ -1248,6 +1174,7 @@ fetch("/api/status").then(r => r.json()).then(s => {
 // ?job=<id> opens a plan another program sent to /api/plan, with &view=3d in the 3D view.
 </script>
 <script src="/static/edit.js"></script>
+<script src="/static/tools.js"></script>
 <script>
 { // "#<id>" opens a drawing; other programs link with "?job=<id>&view=3d", which a sign-in on the way does not lose
   const asked = new URLSearchParams(location.search), id = asked.get("job") || location.hash.slice(1);

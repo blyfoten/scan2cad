@@ -159,7 +159,6 @@ function dragDim(d, by, free) {
 function cursorAt(p, touch) {
   if (calib || on3d) return "";
   const at = toMm(p);
-  if (tool === "dim") return nearestWall(p) ? "pointer" : "";
   if (tool !== "select" && tool !== "delete") return "";
   if (tool === "select" && endAt(at, touch) != null) return "move";
   if (tool === "select" && !dimAt(p, "text") && markAt(p)) return "text";
@@ -213,11 +212,6 @@ function gaps(w, shift = 0) {
   return out;
 }
 
-function centresApart(id, other) {
-  const [w, v] = [wallOf(id), wallOf(other)];
-  return w.way === "a" || w.way !== v.way ? "" : round(Math.abs(band(w).c - band(v).c));
-}
-
 // The distance from a door or window to what comes first along its wall on each side.
 function openingGaps(o, w = wallOf(o.wall), centre = o.at) {
   const u = unit(w.a, w.b), s = dot(minus(centre, w.a), u), length = Math.hypot(...minus(w.b, w.a));
@@ -241,13 +235,8 @@ const gapName = (g) => { const d = minus(g.from, g.to), v = Math.hypot(...d) > 1
   return Math.abs(v[0]) > Math.abs(v[1]) ? (v[0] < 0 ? "To the left" : "To the right") : (v[1] < 0 ? "Below" : "Above"); };
 
 // ---------- drawing ----------
-function drawEdit() {
-  const svg = $("svg");
-  svg.querySelector("#editlayer")?.remove();
-  if (!job || on3d) return;
-  const away = grip?.moved && sel?.type === "wall" ? 0.3 : 1;  // the old place fades while the new one is shown
-  svg.querySelectorAll('[data-layer^="wall_"]').forEach(l => l.setAttribute("opacity", away));
-  const g = el("g", { id: "editlayer" }, svg), px = 1 / view.k;
+function painter(g) {  // draws things given in mm; also for the tools
+  const px = 1 / view.k;
   const poly = (ring, attrs) => el("polygon", { points: ring.map(p => toPx(p).join(",")).join(" "), "stroke-width": 2 * px, ...attrs }, g);
   const line = (p, q, attrs) => { const [a, b] = [toPx(p), toPx(q)]; el("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], "stroke-width": 1.4 * px, ...attrs }, g); };
   const label = (p, text) => {
@@ -261,6 +250,17 @@ function drawEdit() {
     line(gap.from, gap.to, { stroke: "#b45309" });
     label([(gap.from[0] + gap.to[0]) / 2, (gap.from[1] + gap.to[1]) / 2], round(gap.mm));
   };
+  const dot = (p, joined) => { const [cx, cy] = toPx(p); el("circle", { cx, cy, r: 5 * px, fill: joined ? "var(--accent)" : "#fff", stroke: "var(--accent)", "stroke-width": 2.5 * px }, g); };
+  return { layer: g, poly, line, label, measure, dot };
+}
+
+function drawEdit() {
+  const svg = $("svg");
+  svg.querySelector("#editlayer")?.remove();
+  if (!job || on3d) return;
+  const away = grip?.moved && sel?.type === "wall" ? 0.3 : 1;  // the old place fades while the new one is shown
+  svg.querySelectorAll('[data-layer^="wall_"]').forEach(l => l.setAttribute("opacity", away));
+  const g = el("g", { id: "editlayer" }, svg), px = 1 / view.k, { poly, line, label, measure } = painter(g);
   for (const id of blamed) {
     const w = wallOf(id), o = job.items.openings.find(o => o.id === id);
     if (w) poly(box4(w.a, w.b, w.thickness), { fill: "#dc2626", "fill-opacity": 0.35, stroke: "#dc2626" });
@@ -637,13 +637,14 @@ function refuse(message) {
 
 async function runEdit(actions) {
   const out = await send("edit", { actions }, "Updating the plan…");
-  if (!out) return;
+  if (!out) return false;
   const notes = out.edit_notes || [], refused = notes.filter(n => n.includes("NOT done"));
-  if (refused.length) return refuse(refused.map(n => n.replace(/^.*?NOT done: /, "Not done: ").replace(/; use .*$|; list_items.*$/, "")).join(" "));
+  if (refused.length) { refuse(refused.map(n => n.replace(/^.*?NOT done: /, "Not done: ").replace(/; use .*$|; list_items.*$/, "")).join(" ")); return false; }
   const now = notes.map(n => /^dimension (\w+) is shown/.exec(n)?.[1]).find(Boolean);  // a construction dimension gets a new id
   if (now) select({ type: "dim", id: now });
   const followed = notes.map(n => /these dimensions followed: (.*)$/.exec(n)?.[1]).filter(Boolean);
   if (followed.length) toast(`Dimensions on the drawing that changed with it: ${followed.join(", ").replaceAll("->", "→")}`);
+  return true;
 }
 
 const runDatumEdit = (payload) => send("datum/edit", payload, "Updating the plan…");

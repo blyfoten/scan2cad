@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from scan2cad.cad.convert import Options, Prepared, result_from_datum
 from scan2cad.cad.from_walls import plan_from_walls
 from scan2cad.cad.plan import Wall
+from scan2cad.cad.plan_edit import as_scene
 from scan2cad.cad.web import app as web
 from scan2cad.reading.to_cad import to_result
 from test_constrain import exactly_constrained, printed
@@ -258,7 +259,16 @@ def test_an_end_can_move_without_the_walls_in_line():
 def test_an_update_reaches_browsers_that_have_the_old_script():
     client = TestClient(web.app)
     page = client.get("/")
-    script = re.search(r'src="(/static/edit\.js\?v=\w+)"', page.text)[1]
-    for r in (page, client.get(script), client.get("/static/view3d.js")):
+    script, tools = (re.search(rf'src="(/static/{name}\.js\?v=\w+)"', page.text)[1] for name in ("edit", "tools"))
+    for r in (page, client.get(script), client.get(tools), client.get("/static/view3d.js")):
         assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
     assert client.get(script, headers={"If-None-Match": client.get(script).headers["etag"]}).status_code == 304
+
+
+def test_a_fixture_stands_exactly_where_it_is_put(app):
+    dm = app.res.datum
+    x, y = dm.transform.to_px(3001.5, 2002.5)
+    app.edit(op="place_fixture", kind="counter", x=x, y=y, length_mm=1801, depth_mm=603, angle_deg=-90)
+    c = list(as_scene(app.res.datum).fixtures.values())[-1].outline_polygon()
+    assert c.centroid.coords[0] == pytest.approx((3001.5, 2002.5), abs=0.01)
+    assert c.bounds[2] - c.bounds[0] == pytest.approx(603)

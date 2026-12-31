@@ -103,15 +103,16 @@ def _anchor(dm: DatumModel, across: str, at: float, thickness: float) -> WallEnd
     return WallEnd(free_mm=at)
 
 
-def _fit_end(dm: DatumModel, orientation: str, centre: float, at: float, out: int, t: float, skip: str = "") -> WallEnd:
+def _fit_end(dm: DatumModel, orientation: str, centre: float, at: float, out: int, t: float, skip: str = "", exact: bool = False) -> WallEnd:
     """The end of a wall seen to stop at `at`; `out` is the direction it points in. A wall it meets is met properly:
-    corners are filled, and nothing sticks out on the other side."""
+    corners are filled, and nothing sticks out on the other side. With `exact` it must reach that wall by itself."""
     across = "v" if orientation == "h" else "h"
     best = None
     for w, c, wt, lo, hi in _spans(dm, across):
         reach = max(REACH, wt / 2 + 50)
         gap = min(abs(at - c), abs(at - (c - out * wt / 2)))
-        if w.id != skip and gap <= reach and lo - REACH <= centre <= hi + REACH and (best is None or gap < best[0]):
+        meets = abs(at - c) <= wt / 2 + 1 if exact else gap <= reach
+        if w.id != skip and meets and lo - REACH <= centre <= hi + REACH and (best is None or gap < best[0]):
             best = gap, w, c, wt, lo, hi
     if best is None:
         for fid in dm.free_walls:  # up to the centre line of a wall at an angle
@@ -120,7 +121,7 @@ def _fit_end(dm: DatumModel, orientation: str, centre: float, at: float, out: in
             if fid != skip and abs(u[1 - i]) > 0.1:
                 s = (centre - a[1 - i]) / u[1 - i]
                 hit = float(a[i] + u[i] * s)
-                if -REACH <= s <= length + REACH and abs(hit - at) <= max(REACH, dm.wall_thickness(fid)):
+                if -REACH <= s <= length + REACH and abs(hit - at) <= max(0 if exact else REACH, dm.wall_thickness(fid)):
                     return WallEnd(free_mm=hit)
         return _anchor(dm, across, at - out * t / 2, t)
     _, w, c, wt, lo, hi = best
@@ -235,8 +236,8 @@ def _describe(dm: DatumModel, wid: str) -> str:
     return f"{wid} ({x0:.0f},{y0:.0f})->({x1:.0f},{y1:.0f}) px, {dm.wall_thickness(wid):.0f} mm"
 
 
-def _new_wall(dm: DatumModel, p: Pt, q: Pt, t: float, exterior: bool, by: str, wid: str = "") -> str:
-    """A wall seen to run from p to q."""
+def _new_wall(dm: DatumModel, p: Pt, q: Pt, t: float, exterior: bool, by: str, wid: str = "", exact_end: bool = False) -> str:
+    """A wall seen to run from p to q. With `exact_end` it is not made longer or shorter at q to meet a wall nearby."""
     orientation = _orientation(p, q)
     wid = wid or dm.next_id("W")
     layer = dm.layer_name("wall_ext" if exterior else "wall_int")
@@ -250,7 +251,8 @@ def _new_wall(dm: DatumModel, p: Pt, q: Pt, t: float, exterior: bool, by: str, w
     axis, ref, outer = _host(dm, orientation, centre, t, exterior, by)
     w = WallSpan(wid, axis, WallEnd(free_mm=lo), WallEnd(free_mm=hi), cls.id, ref, exterior, outer, layer, Provenance(by))
     centre = dm.axes[axis].pos_mm + w.face_coeff("center") * t
-    w.start, w.end = _fit_end(dm, orientation, centre, lo, -1, t), _fit_end(dm, orientation, centre, hi, 1, t)
+    w.start = _fit_end(dm, orientation, centre, lo, -1, t, exact=exact_end and q[i] < p[i])
+    w.end = _fit_end(dm, orientation, centre, hi, 1, t, exact=exact_end and q[i] > p[i])
     dm.walls[wid] = w
     if _line(dm, wid)[2] < 1 or dm.wall_endpoints_mm(wid)[0][i] > dm.wall_endpoints_mm(wid)[1][i]:
         raise EditError("the wall is too short: both ends meet the same wall")
@@ -276,7 +278,7 @@ def _add_wall(dm: DatumModel, a: dict, ink, by: str) -> str:
     for wid in [*dm.walls, *dm.free_walls]:
         if new.area and new.intersection(dm.wall_as_plan_wall(wid).polygon()).area > 0.7 * new.area:
             raise EditError(f"wall {wid} is already there; use modify_wall to change it")
-    return f"added wall {_describe(dm, _new_wall(dm, p, q, t, bool(a.get('exterior', False)), by))}{note}"
+    return f"added wall {_describe(dm, _new_wall(dm, p, q, t, bool(a.get('exterior', False)), by, exact_end=bool(a.get('exact_end'))))}{note}"
 
 
 def _retire(dm: DatumModel, ids) -> None:
@@ -658,6 +660,9 @@ def _place_fixture(dm: DatumModel, a: dict, by: str) -> str:
     count = int(a.get("count") or 1)
     f = as_scene(dm).place_fixture(a["kind"], host, side, near, float(a.get("length_mm") or 600 * count), float(a.get("depth_mm") or 600),
                                    count, str(a.get("label") or ""), -float(a.get("angle_deg") or 0))
+    if not host and near is not None:  # exactly there, not on the nearest 5 mm, so that it can stand against a wall
+        c = f.outline_polygon().centroid
+        f.pos_mm = f.pos_mm[0] + near[0] - c.x, f.pos_mm[1] + near[1] - c.y
     f.id = dm.next_id("F")
     dm.fixtures[f.id] = DatumFixture(f.id, f.kind, f.pos_mm, f.angle_deg, f.length_mm, f.depth_mm, "left" if f.side > 0 else "right",
                                      f.count, f.label, f.host_wall_id, layer=dm.layer_name("fixture"), provenance=Provenance(by))
