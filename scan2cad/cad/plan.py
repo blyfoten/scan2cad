@@ -85,6 +85,16 @@ class DimChain:
 
     points: list[Pt]
     offset: Pt  # displacement vector of the dimension line from the measured points
+    id: str = ""  # which dimension of the plan it is, see dimensions.py
+
+
+DIM_MARKS = ("tick", "arrow")
+
+
+@dataclass
+class DimStyle:
+    marks: str = "tick"  # what is at the ends of a dimension line: "tick", a diagonal line, or "arrow"
+    text_mm: float = 250.0  # height of the numbers; 250 is 2.5 mm on paper at 1:100
 
 
 @dataclass
@@ -101,6 +111,7 @@ class Plan:
     openings: list[Opening] = field(default_factory=list)
     rooms: list[Room] = field(default_factory=list)
     dims: list[DimChain] = field(default_factory=list)
+    dim_style: DimStyle = field(default_factory=DimStyle)
     texts: list[Text] = field(default_factory=list)  # annotations that are not room names
     lines: list[list[Pt]] = field(default_factory=list)  # other linework: furniture, fixtures, stairs
     meta: dict = field(default_factory=dict)
@@ -130,7 +141,8 @@ class Plan:
             walls=[Wall(**{**w, "a": tuple(w["a"]), "b": tuple(w["b"])}) for w in d["walls"]],
             openings=[Opening(**o) for o in d["openings"]],
             rooms=[Room(r["name"], [tuple(p) for p in r["polygon"]]) for r in d["rooms"]],
-            dims=[DimChain([tuple(p) for p in c["points"]], tuple(c["offset"])) for c in d["dims"]],
+            dims=[DimChain([tuple(p) for p in c["points"]], tuple(c["offset"]), c.get("id", "")) for c in d["dims"]],
+            dim_style=DimStyle(**d.get("dim_style", {})),
             texts=[Text(t["text"], tuple(t["pos"]), t["height"], t.get("angle", 0.0)) for t in d.get("texts", [])],
             lines=[[tuple(p) for p in pl] for pl in d.get("lines", [])],
             meta=d.get("meta", {}),

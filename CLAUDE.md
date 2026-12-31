@@ -124,6 +124,10 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
   `construction` and of the kinds in `KINDS`, which the linear solver ignores: `parts(dm).place(values)` puts them in place after
   the axes are solved, in an order where each depends only on what came before. Room names, fixtures and dividers have no
   constraint; `_hold()` keeps them at their distance to the nearest wall.
+- `dimensions.py` says which dimensions are drawn, where, and whether they go into the DXF and DWG: the outer measures `width` and `depth`
+  do unless hidden, printed ones and those a person adds are listed under their constraint's id. Choices are in `dm.dim_views`, the look in
+  `dm.dim_style`. Its `OPS` go through `/edit` and are for a person only. `drawDim()` in `edit.js` draws on screen what `dxf.py` writes, so
+  change both. Construction dimensions can't be shown under their own id, because `constrain()` replaces them; showing one makes it a dimension of its own.
 - `model3d.py` turns a `Plan` into triangles per material for the web app's 3D view: walls with real openings, doors, windows,
   floors and fixtures, but no roof, since a floor plan shows none. Heights are not in the plan or in `.d2c.json`; the usual ones and the
   words that decide a room's floor are in `standards/model3d.yaml`.

@@ -1,9 +1,9 @@
-// Changing the plan by hand: select a wall, door, window, fixture or room, then drag it, type a distance or press a key.
+// Changing the plan by hand: select a wall, door, window, fixture, room or dimension, then drag it, type a distance or press a key.
 // Loaded after the script in index.html and shares its globals (job, view, tool, draw, show, el, esc, $).
 // Everything here is in mm with y up, like the plan; only what is drawn is turned into page pixels.
 "use strict";
 
-let sel = null;            // {type: "wall" | "opening" | "fixture" | "room", id}
+let sel = null;            // {type: "wall" | "opening" | "fixture" | "room" | "dim", id}
 let grip = null;           // the drag in progress
 let together = true;       // walls in line with the selected one move along
 let blamed = new Set();    // ids named in the last refusal, shown in red
@@ -16,7 +16,10 @@ const FIXTURE_NAMES = { wardrobe_row: "Wardrobes", counter: "Counter", appliance
 const toPx = ([x, y]) => [x / job.scale.sx, job.items.height - y / job.scale.sy];
 const toMm = ([x, y]) => [x * job.scale.sx, (job.items.height - y) * job.scale.sy];
 const reach = (screenPx) => screenPx / view.k * job.scale.sx;  // screen pixels in mm
+const dimOf = (id) => job.overlay.dimension.find(d => d.id === id);
+const markOf = (id) => (job.datum?.marks || []).find(m => m.id === id && (m.kind === "distance" || m.kind === "angle"));  // in the constraints layer
 const item = (s = sel) => !s || !job ? null : s.type === "room" ? job.overlay.room.find((_, i) => i === s.id)
+  : s.type === "dim" ? dimOf(s.id) || markOf(s.id)
   : job.items[s.type + "s"].find(x => x.id === s.id);
 const wallOf = (id) => job.items.walls.find(w => w.id === id);
 const round = (v) => Math.round(v);
@@ -57,8 +60,127 @@ function offWall(p, w) {  // how far a point is outside a wall
 
 function openingEnds(o, centre = o.at, u = o.along) { return [plus(centre, u, -o.width / 2), plus(centre, u, o.width / 2)]; }
 
+// ---------- dimensions ----------
+// A dimension measures between ends[0] and ends[1]; across is the coordinate (0: x, 1: y) that says where its line is.
+const onDim = (d, v, c) => toPx(d.across ? [v, c] : [c, v]);
+const spaced = (mm) => `${round(mm)}`.replace(/\B(?=(\d{3})+$)/g, " ");
+const dimText = () => Math.max(job.dim_style.text_mm / job.scale.sx, 9 / view.k);  // as high as in the DXF, but always readable
+
+function dimPlace(d, line = d.line) {  // where the number is, in page pixels, and half its size
+  const [x, y] = onDim(d, (d.ends[0] + d.ends[1]) / 2, line), size = dimText(), up = 0.74 * size, half = [spaced(d.mm).length * 0.3 * size, 0.55 * size];
+  return d.across ? { x, y: y - up, half } : { x: x - up, y, half: [half[1], half[0]] };
+}
+
+function drawDim(g, d, line = d.line, color = "var(--dimension)", faint = !d.shown) {
+  const sw = 1.6 / view.k, size = dimText(), [p, q] = d.ends.map(v => onDim(d, v, line));
+  g = el("g", { opacity: faint ? 0.45 : 1 }, g);
+  const stroke = { stroke: color, "stroke-width": sw * 0.8, ...(faint ? { "stroke-dasharray": `${5 / view.k},${3 / view.k}` } : {}) };
+  el("line", { x1: p[0], y1: p[1], x2: q[0], y2: q[1], ...stroke }, g);
+  const from = Math.min(Math.max(line, d.span[0]), d.span[1]);
+  if (Math.abs(from - line) >= 1) for (const v of d.ends) {  // the extension lines, a little past the dimension line
+    const a = onDim(d, v, from), b = onDim(d, v, line + Math.sign(line - from) * 0.48 * size * job.scale.sx);
+    el("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], ...stroke, "stroke-width": sw * 0.6 }, g);
+  }
+  const u = unit(p, q), n = [-u[1], u[0]];
+  for (const [e, way] of [[p, 1], [q, -1]]) {
+    if (job.dim_style.marks === "arrow") {
+      const back = plus(e, u, way * 0.8 * size);
+      el("polygon", { points: [e, plus(back, n, 0.14 * size), plus(back, n, -0.14 * size)].map(c => c.join(",")).join(" "), fill: color }, g);
+    } else el("line", { x1: e[0] - 0.24 * size, y1: e[1] + 0.24 * size, x2: e[0] + 0.24 * size, y2: e[1] - 0.24 * size, stroke: color, "stroke-width": sw * 1.3 }, g);
+  }
+  const at = dimPlace(d, line);
+  const t = el("text", { x: at.x, y: at.y, "text-anchor": "middle", "dominant-baseline": "central", fill: color, "font-size": size, "font-weight": 600,
+                         transform: d.across ? "" : `rotate(-90 ${at.x} ${at.y})` }, g);
+  t.textContent = spaced(d.mm);
+}
+
+function dimAt(p, part) {  // p in page pixels; part: "text" or "line"
+  if (!visible.has("dimension")) return null;
+  const tol = 5 / view.k;
+  const found = job.overlay.dimension.filter(d => {
+    if (part === "text") { const at = dimPlace(d); return Math.abs(p[0] - at.x) <= at.half[0] + tol && Math.abs(p[1] - at.y) <= at.half[1] + tol / 2; }
+    const [a, b] = d.ends.map(v => onDim(d, v, d.line)), i = d.across ? 0 : 1;
+    return Math.abs(p[1 - i] - a[1 - i]) <= tol && p[i] >= Math.min(a[i], b[i]) && p[i] <= Math.max(a[i], b[i]);
+  });
+  return found.find(d => sel?.type === "dim" && d.id === sel.id) || found.find(d => d.shown) || found[0] || null;
+}
+
+const inMarks = (m) => visible.has("dimension") && job.overlay.dimension.some(d => d.id === m.id || d.constraint === m.id);  // drawn already
+
+// Type over the number itself. Enter changes it, Escape or a click elsewhere leaves it.
+let typing = null;
+function stopTyping() { const t = typing; typing = null; t?.box.remove(); }
+function placeTyping() {
+  if (!typing) return;
+  const m = item(), at = !m ? null : dimOf(m.id) ? dimPlace(m) : (([x, y]) => ({ x, y }))(labelPlace(m));
+  if (!at) return stopTyping();
+  typing.box.style.left = `${at.x * view.k + view.x}px`;
+  typing.box.style.top = `${at.y * view.k + view.y}px`;
+}
+function startTyping() {
+  stopTyping();
+  const m = item(), box = document.createElement("input"), now = m.kind === "angle" ? valueText("angle", m.deg) : `${round(m.mm)}`;
+  Object.assign(box, { id: "dimbox", type: "text", value: now, title: "Enter changes it, Esc leaves it as it is" });
+  viewer.append(box);
+  typing = { box };
+  placeTyping();
+  box.focus();
+  box.select();
+  box.onblur = stopTyping;
+  box.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") stopTyping();
+    if (e.key !== "Enter") return;
+    const text = box.value.trim();
+    stopTyping();
+    if (text && text !== now) changeDim(m, text);
+  };
+}
+
+function changeDim(m, text) {
+  if (m.kind && m.kind !== "distance") return runDatumEdit({ op: "set_constraint_value", id: m.id, value: text, fixed: fixedSide });  // doors, angles, loose ends
+  const mm = /['"]/.test(text) ? text : lengthMm(text);
+  if (mm === null) return toast(`"${text}" is not a length. Write for example 3500, 3,5 m or 350 cm.`, true);
+  runEdit([{ op: "set_dimension", id: m.id, value: mm, fixed: fixedSide }]);
+}
+
+function dragDim(d, by, free) {
+  let line = d.line + by[d.across];
+  if (!free) {
+    const others = job.overlay.dimension.filter(o => o.across === d.across && o.id !== d.id && o.shown).map(o => o.line);
+    const beside = snapTo(line, others, reach(6));
+    const edge = Math.abs(line - d.span[0]) < Math.abs(line - d.span[1]) ? d.span[0] : d.span[1];
+    line = beside ?? edge + Math.round((line - edge) / STEP) * STEP;
+  }
+  grip.line = line;
+}
+
+// ---------- the cursor ----------
+function cursorAt(p, touch) {
+  if (calib || on3d) return "";
+  const at = toMm(p);
+  if (tool === "dim") return nearestWall(p) ? "pointer" : "";
+  if (tool !== "select" && tool !== "delete") return "";
+  if (tool === "select" && endAt(at, touch) != null) return "move";
+  if (tool === "select" && !dimAt(p, "text") && markAt(p)) return "text";
+  const over = hit(at);
+  if (!over) return "";
+  if (over.type === "room") {  // rooms are everywhere, and dragging in one moves the view: only at its name
+    const r = item(over);
+    return tool === "select" && Math.abs(p[0] - r.at[0]) < 40 / view.k && Math.abs(p[1] - r.at[1]) < 16 / view.k ? "pointer" : "";
+  }
+  if (tool === "delete") return "pointer";
+  if (over.type === "dim") return over.text ? "text" : item(over).across ? "ns-resize" : "ew-resize";
+  if (over.type !== sel?.type || over.id !== sel.id) return "pointer";
+  const x = item();
+  return over.type === "wall" && x.way !== "a" ? (x.way === "h" ? "ns-resize" : "ew-resize") : "move";
+}
+
+function hover(p, e) { viewer.style.cursor = working || !job || atHome() || !$("stage").contains(e.target) && e.target !== viewer ? "" : cursorAt(p, e.pointerType === "touch"); }
+
 function hit(p) {
-  const tol = reach(5);
+  const tol = reach(5), q = toPx(p), number = dimAt(q, "text");
+  if (number) return { type: "dim", id: number.id, text: true };
   for (const o of job.items.openings) {
     const d = minus(p, o.at), s = Math.abs(dot(d, o.along)), c = Math.abs(dot(d, [-o.along[1], o.along[0]]));
     if (s <= o.width / 2 && c <= o.thickness / 2 + tol) return { type: "opening", id: o.id };
@@ -68,7 +190,9 @@ function hit(p) {
   if (best) return { type: "wall", id: best.id };
   const f = job.items.fixtures.find(f => inside(p, f.ring));
   if (f) return { type: "fixture", id: f.id };
-  const r = job.overlay.room.findIndex(r => inside(toPx(p), r.ring));
+  const d = dimAt(q, "line");
+  if (d) return { type: "dim", id: d.id };
+  const r = job.overlay.room.findIndex(r => inside(q, r.ring));
   return r >= 0 ? { type: "room", id: r } : null;
 }
 
@@ -161,6 +285,9 @@ function drawEdit() {
       const [cx, cy] = toPx(p);
       el("circle", { cx, cy, r: 6 * px, fill: "#fff", stroke: x.way === "a" || x.joints[n] ? "var(--accent)" : "#d97706", "stroke-width": 2.5 * px }, g);
     });
+  } else if (sel.type === "dim") {
+    if (!dimOf(x.id)) return;  // drawn by the constraints layer
+    drawDim(g, x, d ? d.line : x.line, "var(--accent)", false);
   } else if (sel.type === "opening") {
     const wall = d ? d.wall : wallOf(x.wall), u = d ? unit(wall.a, wall.b) : x.along, centre = d ? d.at : x.at;
     poly(box4(...openingEnds(x, centre, u), wall.thickness), look);
@@ -174,9 +301,10 @@ function drawEdit() {
 
 // ---------- selecting and dragging ----------
 function select(s) {
-  sel = s;
+  sel = s && { type: s.type, id: s.id };
+  stopTyping();
   blamed.clear();
-  drawEdit();
+  draw();
   renderSelection();
 }
 
@@ -195,9 +323,15 @@ function endAt(p, touch) {
 
 // Only what is selected can be dragged, so that moving the view never moves a wall by accident.
 function gripStart(p, e) {
-  if (tool !== "select" || calib || working || !sel || sel.type === "room") return false;
+  if (tool !== "select" || calib || working) return false;
   p = toMm(p);
-  const end = endAt(p, e.pointerType === "touch"), over = hit(p);
+  const over = hit(p);
+  if (over?.type !== "dim" && (!sel || sel.type === "room")) return false;
+  const end = endAt(p, e.pointerType === "touch");
+  if (over?.type === "dim" && end == null) {  // these only change place on the drawing, so they need not be selected first
+    grip = { p, dim: over, x: e.clientX, y: e.clientY, moved: false };
+    return true;
+  }
   if (end == null && !(over && over.type === sel.type && over.id === sel.id)) return false;
   grip = { p, end, loose: end != null && (e.ctrlKey || e.metaKey), x: e.clientX, y: e.clientY, moved: false };
   return true;
@@ -217,10 +351,12 @@ function toStep(found) {
 
 function gripMove(p, e) {
   if (!grip.moved && Math.hypot(e.clientX - grip.x, e.clientY - grip.y) <= 3) return;
+  if (!grip.moved && grip.dim && (sel?.type !== "dim" || sel.id !== grip.dim.id)) select(grip.dim);
   grip.moved = true;
   p = toMm(p);
   const x = item(), by = minus(p, grip.p), free = e.shiftKey;
   if (sel.type === "wall") dragWall(x, p, by, free);
+  else if (sel.type === "dim") dragDim(x, by, free);
   else if (sel.type === "opening") dragOpening(x, p, by, free);
   else {
     grip.by = by;
@@ -318,7 +454,15 @@ function dragOpening(o, p, by, free) {
 
 function gripEnd() {
   const g = grip, x = item();
-  if (!g.moved) { grip = null; return; }
+  if (!g.moved) {
+    grip = null;
+    if (g.dim) { select(g.dim); if (g.dim.text) startTyping(); }
+    return;
+  }
+  if (sel.type === "dim") {
+    if (Math.abs(g.line - x.line) >= 0.5) return runEdit([{ op: "place_dimension", id: x.id, at_mm: g.line }]);
+    return gripCancel();
+  }
   // The preview stays until the answer is here.
   if (sel.type === "wall" && x.way !== "a" && !g.loose) {
     if (g.end == null) { if (Math.abs(g.shift) >= 0.5) return runEdit([moveWall(x, g.shift)]); }
@@ -345,16 +489,17 @@ function moveFixture(f, by) {
 }
 
 function removal(s) {
-  return s.type === "room" ? null : { op: { wall: "remove_walls", opening: "remove_openings", fixture: "remove_fixtures" }[s.type], ids: [s.id] };
+  return s.type === "room" ? null : s.type === "dim" ? { op: "show_dimension", id: s.id, shown: false } : { op: { wall: "remove_walls", opening: "remove_openings", fixture: "remove_fixtures" }[s.type], ids: [s.id] };
 }
 
 window.addEventListener("keydown", (e) => {
   if (!job || on3d || working || atHome() || e.target.closest?.("input, select, textarea")) return;
   const x = item(), move = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
   if (!x || sel.type === "room" || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); runEdit([removal(sel)]); }
+  if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); if (sel.type !== "dim" || x.shown) runEdit([removal(sel)]); }
   else if (move) {
     e.preventDefault();
+    if (sel.type === "dim") return;
     const mm = e.shiftKey ? 100 : STEP;
     if (sel.type === "fixture") return runEdit([moveFixture(x, move.map(v => v * mm))]);
     if (sel.type === "opening") {
@@ -376,7 +521,7 @@ function renderSelection() {
   const x = item();
   box.classList.toggle("hidden", !x && tool !== "select");
   if (!x) {
-    box.innerHTML = `<h3>Edit by hand</h3><div class="small muted">Click a wall, door, window, fixture or room to select it. Then drag it, or type exact measurements here.</div>`
+    box.innerHTML = `<h3>Edit by hand</h3><div class="small muted">Click a wall, door, window, fixture or room to select it. Then drag it, or type exact measurements here. Click the number of a dimension to change it, or drag it to another place. Faint dimensions are not in the DXF and DWG.</div>`
       + (job.changed ? `<div class="row" style="margin-top:8px"><button id="startover" title="Undo brings your changes back">Start over from the plan as first read</button></div>` : "");
     if ($("startover")) $("startover").onclick = () => send("reset-scale", {}, "Starting over…");
     return;
@@ -402,6 +547,16 @@ function renderSelection() {
     rows = field("length", "Length", round(x.length)) + field("depth", "Depth", round(x.depth));
     buttons = `<button data-act="turn">Turn 90°</button>` + buttons;
     hint = "Drag it. It stops against walls, unless you hold Shift.";
+  } else if (sel.type === "dim") {
+    const drawn = dimOf(x.id), c = job.datum?.constraints.find(c => c.id === (drawn ? x.constraint : x.id));
+    title = drawn ? "Dimension" : x.kind === "angle" ? "Angle" : "Construction dimension";
+    rows = x.kind === "angle" ? field("dim", "To level", valueText("angle", x.deg), "") : field("dim", "Length", round(x.mm));
+    if (drawn && x.role) rows += `<div class="segrow"><span class="muted">${x.role === "decides" ? "The plan is built from this dimension." : x.role === "derived" ? "It follows from the other dimensions. Change it and it decides instead."
+      : `The sheet says ${round(c?.values_mm[0] ?? x.mm)}, which does not fit the other dimensions.`}</span></div>`;
+    if (drawn) rows += `<label class="toggle small" style="margin-top:6px"><input type="checkbox" id="dimshown" ${x.shown ? "checked" : ""}> Show it in the DXF and DWG</label>`;
+    buttons = drawn || c?.kind !== "distance" ? "" : `<button data-act="draw">Show it on the drawing and in the DXF</button>`;
+    hint = drawn ? "Click the number to change it: the walls follow. Drag it to put it somewhere else, with Shift to place it freely. Which side stays in place is set under Dimensions below."
+      : "Click the number to change it: the walls follow.";
   } else {
     title = "Room";
     rows = field("name", "Name", x.name, "").replace('class="dinput"', 'class="dinput" style="width:150px"') + `<div class="segrow"><span>Area</span><span class="muted">${x.area.toString().replace(".", ",")} m²</span></div>`;
@@ -409,10 +564,12 @@ function renderSelection() {
   }
   box.innerHTML = `<h3>${title}</h3>${rows}<div class="row" style="margin-top:8px">${buttons}</div>${hint ? `<div class="small muted" style="margin-top:8px">${hint}</div>` : ""}`;
   if ($("seltogether")) $("seltogether").onchange = (e) => { together = e.target.checked; };
+  if ($("dimshown")) $("dimshown").onchange = (e) => runEdit([{ op: "show_dimension", id: sel.id, shown: e.target.checked }]);
   box.querySelectorAll("input[data-sel]").forEach(i => i.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); typed(i.dataset.sel, i.value); } });
   box.querySelectorAll("select[data-sel]").forEach(i => i.onchange = () => typed(i.dataset.sel, i.value));
   box.querySelectorAll("[data-act]").forEach(b => b.onclick = () => {
     const id = sel.id;
+    if (b.dataset.act === "draw") return runEdit([{ op: "show_dimension", id, shown: true }]);
     runEdit([{ delete: () => removal(sel), exterior: () => ({ op: "modify_wall", id, exterior: !x.exterior }), side: () => ({ op: "modify_opening", id, flip: "side" }),
                hinge: () => ({ op: "modify_opening", id, flip: "hinge" }), turn: () => ({ op: "modify_fixture", id, turn_deg: 90 }) }[b.dataset.act]()]);
   });
@@ -422,6 +579,7 @@ function typed(key, text) {
   const x = item(), id = sel.id;
   if (key === "name") { if (text.trim()) runEdit([{ op: "rename_room", x: x.at[0], y: x.at[1], name: text.trim() }]); return; }
   if (key === "kind") return runEdit([{ op: "modify_opening", id, kind: text }]);
+  if (key === "dim") return changeDim(x, text.trim());
   const mm = lengthMm(text);
   if (key === "width" && mm === null && text.trim()) return runEdit([{ op: "modify_opening", id, module: text.trim() }]);  // 9M, 10/21
   if (mm === null) return toast(`"${text}" is not a length. Write for example 3500, 3,5 m or 350 cm.`, true);
@@ -482,6 +640,8 @@ async function runEdit(actions) {
   if (!out) return;
   const notes = out.edit_notes || [], refused = notes.filter(n => n.includes("NOT done"));
   if (refused.length) return refuse(refused.map(n => n.replace(/^.*?NOT done: /, "Not done: ").replace(/; use .*$|; list_items.*$/, "")).join(" "));
+  const now = notes.map(n => /^dimension (\w+) is shown/.exec(n)?.[1]).find(Boolean);  // a construction dimension gets a new id
+  if (now) select({ type: "dim", id: now });
   const followed = notes.map(n => /these dimensions followed: (.*)$/.exec(n)?.[1]).filter(Boolean);
   if (followed.length) toast(`Dimensions on the drawing that changed with it: ${followed.join(", ").replaceAll("->", "→")}`);
 }

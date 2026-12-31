@@ -69,7 +69,9 @@ def _add(target, e, drawing: ezdwg.Drawing) -> None:
         a = math.radians(e.get_rotation())
         target.add_mtext(encodable(e.text), tuple(d.insert), d.char_height, style=d.style,
                          attachment_point=d.attachment_point, text_direction=(math.cos(a), math.sin(a), 0.0), **common)
-    elif kind == "INSERT":  # only the dimension ticks
+    elif kind == "SOLID":  # the arrows of dimensions
+        target.add_solid([tuple(p) for p in (d.vtx0, d.vtx1, d.vtx2, d.vtx3)], **common)
+    elif kind == "INSERT":  # only the ends of dimensions
         for part in e.virtual_entities():
             _add(target, part, drawing)
     elif kind == "DIMENSION":

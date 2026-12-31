@@ -363,12 +363,13 @@ def add_dimensions(plan: Plan) -> None:
     ext = [w for w in plan.walls if w.exterior]
     if not ext:
         return
-    for poly in iter_polygons(wall_solids(ext)[0]):
+    for poly in sorted(iter_polygons(wall_solids(ext)[0]), key=lambda p: -p.area):
         x0, y0, x1, y1 = (r5(v) for v in poly.bounds)
         if (x1 - x0) < 2000 or (y1 - y0) < 2000:
             continue
-        plan.dims.append(DimChain([(x0, y1), (x1, y1)], (0.0, 1000.0)))
-        plan.dims.append(DimChain([(x0, y0), (x0, y1)], (-1000.0, 0.0)))
+        n = len(plan.dims) // 2 + 1 if plan.dims else ""
+        plan.dims.append(DimChain([(x0, y1), (x1, y1)], (0.0, 1000.0), f"width{n}"))
+        plan.dims.append(DimChain([(x0, y0), (x0, y1)], (-1000.0, 0.0), f"depth{n}"))
 
 
 # --- pipeline --------------------------------------------------------------------------------------

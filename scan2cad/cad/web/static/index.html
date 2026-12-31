@@ -104,6 +104,8 @@
   .dprio.soft { border-color: #d97706; color: #b45309; }
   .dprio.reference { border-color: var(--muted); color: var(--muted); }
   #viewer.editing { cursor: crosshair; }
+  #dimbox { position: absolute; transform: translate(-50%, -50%); width: 84px; text-align: center; font: 600 14px ui-monospace, Consolas, monospace;
+            padding: 3px 6px; border: 2px solid var(--accent); border-radius: 6px; background: var(--panel); color: var(--ink); }
   aside { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 14px 16px 24px; }
   aside section { padding: 12px 0; border-bottom: 1px solid var(--line); }
   aside section:last-child { border-bottom: 0; }
@@ -467,6 +469,12 @@ const pts = (ring) => ring.map(p => p.join(",")).join(" ");
 // An angle in degrees with at most one decimal, a length in whole mm.
 const valueText = (kind, v) => kind === "angle" ? `${Math.round(v * 10) / 10}°` : `${Math.round(v)}`;
 
+const dimLookHtml = () => `
+      <div class="row small" style="gap:10px; margin-bottom:8px">
+        <label>Ends <select id="dimends"><option value="tick" ${job.dim_style.marks === "tick" ? "selected" : ""}>diagonal lines</option>
+          <option value="arrow" ${job.dim_style.marks === "arrow" ? "selected" : ""}>arrows</option></select></label>
+        <label title="Height in mm on the building. 250 is 2.5 mm on paper at 1:100. Press Enter to change it.">Text size <input type="text" class="dinput" style="width:52px" id="dimsize" value="${Math.round(job.dim_style.text_mm)}"> <span class="muted">mm</span></label></div>`;
+
 function dimensionsHtml(d) {
   const role = (c) => c.derived ? ["follows", "Follows from the other dimensions. Change it and it decides instead."]
     : c.priority === "reference" ? [`off by ${Math.round(c.residual_mm)}`, "Does not fit the other dimensions, so it is only a check."]
@@ -488,7 +496,8 @@ function dimensionsHtml(d) {
       <h3>Dimensions</h3>
       <div class="small">${d.remaining_dof || d.conflicts.length ? `<span class="badge">${d.remaining_dof} free, ${d.conflicts.length} in conflict</span>`
         : `<span class="badge">Fully constrained</span>`}</div>
-      <div class="small muted" style="margin:6px 0">Change a dimension and press Enter: the plan follows. With the Constraints layer on you can also click one in the drawing.</div>
+      <div class="small muted" style="margin:6px 0">Change a dimension and press Enter: the plan follows. You can also click its number on the drawing; the Constraints layer shows the rest.</div>
+      ${dimLookHtml()}
       <label class="small">Stays in place
         <select id="fixedside"><option value="start" ${fixedSide === "start" ? "selected" : ""}>left and bottom</option>
         <option value="end" ${fixedSide === "end" ? "selected" : ""}>right and top</option></select></label>
@@ -515,6 +524,7 @@ function drawMarks(g, sw) {
     return t;
   };
   for (const m of job.datum.marks) {
+    if (inMarks(m)) continue;
     const [x, y] = m.at;
     if (m.kind === "distance") {
       const c = MARK_COLOR[m.role], [u, v] = m.to, dash = m.role === "decides" ? {} : { "stroke-dasharray": `${5 * px},${3 * px}` };
@@ -542,17 +552,12 @@ function labelPlace(m) {
   return [(m.at[0] + m.to[0]) / 2 + sx * off, (m.at[1] + m.to[1]) / 2 + sy * off];
 }
 
-function changeDimension(m) {
-  const now = valueText(m.kind, m.kind === "angle" ? m.deg : m.mm);
-  const v = prompt(m.kind === "angle" ? `New angle to level, in degrees (now ${now}):` : `New length in mm (now ${now}):`, now);
-  if (v && v.trim() && v.trim() !== now) runDatumEdit({ op: "set_constraint_value", id: m.id, value: v.trim(), fixed: fixedSide });
-}
 
 // A dimension or angle label in the constraints layer near p, if any.
 function markAt(p) {
   let best = null, near = 14 / view.k;
   for (const m of (showMarks && job.datum?.marks) || []) {
-    if (m.kind !== "distance" && m.kind !== "angle") continue;
+    if (m.kind !== "distance" && m.kind !== "angle" || inMarks(m)) continue;
     const [x, y] = labelPlace(m), d = Math.hypot(x - p[0], y - p[1]);
     if (d < near) { near = d; best = m; }
   }
@@ -601,13 +606,7 @@ function draw() {
                                "font-size": Math.max(item.size, 6), transform: item.angle ? `rotate(${-item.angle} ${item.at[0]} ${item.at[1]})` : "" }, g);
         t.textContent = item.text;
       } else if (item.type === "dim") {
-        el("line", { x1: item.p[0], y1: item.p[1], x2: item.q[0], y2: item.q[1], stroke: color, "stroke-width": sw }, g);
-        for (const e of [item.e1, item.e2]) el("polyline", { points: pts(e), fill: "none", stroke: color, "stroke-width": sw * 0.6 }, g);
-        const mx = (item.p[0] + item.q[0]) / 2, my = (item.p[1] + item.q[1]) / 2;
-        const vertical = Math.abs(item.p[0] - item.q[0]) < 1;
-        const t = el("text", { x: mx, y: my - 5 / view.k, "text-anchor": "middle", fill: color, "font-size": 13 / view.k, "font-weight": 600,
-                               transform: vertical ? `rotate(-90 ${mx} ${my})` : "" }, g);
-        t.textContent = item.label;
+        if (sel?.type !== "dim" || sel.id !== item.id) drawDim(g, item, item.line, showMarks && item.role ? MARK_COLOR[item.role] : color);
       }
     }
   }
@@ -734,7 +733,7 @@ function renderSide() {
       ${(j.datum.conflicts || []).map(c => `<div class="note err small">${esc(c.message)}</div>`).join("")}
       ${(j.datum.thickness_violations || []).map(v => `<div class="note warn small">${esc(v)}</div>`).join("")}
       ${j.datum.constraints.length ? `
-        <div class="small muted" style="margin-top:8px">Edit any dimension (mm, m, or ft/in) and press Enter to re-solve connected walls:</div>
+        ${dimLookHtml()}<div class="small muted" style="margin-top:8px">Edit any dimension (mm, m, or ft/in) and press Enter to re-solve connected walls:</div>
         <div style="margin-top:4px; max-height:240px; overflow-y:auto">${j.datum.constraints.map(c => `
           <div class="drow">
             <div class="drow-top">
@@ -869,6 +868,8 @@ function renderSide() {
   $("side").querySelectorAll("[data-dprio]").forEach(sel => {
     sel.onchange = () => runDatumEdit({ op: "set_constraint_priority", id: sel.dataset.dprio, priority: sel.value });
   });
+  if ($("dimends")) $("dimends").onchange = (e) => runEdit([{ op: "style_dimensions", marks: e.target.value }]);
+  if ($("dimsize")) $("dimsize").onkeydown = (e) => { if (e.key === "Enter") runEdit([{ op: "style_dimensions", text_mm: e.target.value.trim() }]); };
   $("side").querySelectorAll("[data-ddel]").forEach(btn => {
     btn.onclick = () => runDatumEdit({ op: "delete_constraint", id: btn.dataset.ddel });
   });
@@ -986,13 +987,14 @@ function md(s) {  // the agent writes light Markdown: bold and line breaks are e
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
 // ---------- pan / zoom / calibration clicks ----------
-function apply() { $("stage").style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`; }
+function apply() { $("stage").style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`; placeTyping(); }
 function fit() {
   if (!job) return;
   const r = viewer.getBoundingClientRect();
-  view.k = Math.min(r.width / job.width, r.height / job.height) * 0.95;
+  const bar = 56;  // the toolbar must not cover the dimensions at the top
+  view.k = Math.min(r.width / job.width * 0.95, (r.height - bar) / job.height * 0.97);
   view.x = (r.width - job.width * view.k) / 2;
-  view.y = (r.height - job.height * view.k) / 2;
+  view.y = bar + (r.height - bar - job.height * view.k) / 2;
   apply(); draw();
 }
 function zoomAt(f, cx, cy) {
@@ -1103,9 +1105,9 @@ viewer.addEventListener("pointermove", (e) => {
     draft.cur = dx < 0.12 * dy ? [draft.p1[0], p[1]] : (dy < 0.12 * dx ? [p[0], draft.p1[1]] : p);
     draw();
   }
-  if (!drag) return;
+  if (!drag) return hover(p, e);
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  if (Math.abs(dx) + Math.abs(dy) > 3) { drag.moved = true; viewer.classList.add("dragging"); }
+  if (Math.abs(dx) + Math.abs(dy) > 3) { drag.moved = true; viewer.style.cursor = ""; viewer.classList.add("dragging"); }
   if (drag.moved) { view.x = drag.vx + dx; view.y = drag.vy + dy; apply(); }
 });
 viewer.addEventListener("pointerup", (e) => {
@@ -1119,8 +1121,8 @@ viewer.addEventListener("pointerup", (e) => {
     return;
   }
   const mark = tool === "select" && markAt(p);
-  if (mark) return changeDimension(mark);
-  if (tool === "select") return select(hit(toMm(p)));
+  if (mark) { select({ type: "dim", id: mark.id }); return startTyping(); }
+  if (tool === "select") { select(hit(toMm(p))); return hover(p, e); }
   if (tool === "wall") {
     if (!draft?.p1) { draft = { p1: p, cur: p }; draw(); }
     else {

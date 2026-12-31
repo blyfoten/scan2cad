@@ -21,7 +21,7 @@ import hashlib
 import json
 import math
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from scan2cad.cad.dxf import iter_polygons
-from scan2cad.cad.plan import DimChain, Opening as PlanOpening, Plan, Room as PlanRoom, Text, Wall as PlanWall, wall_polygons, wall_solids
+from scan2cad.cad.plan import DIM_MARKS, DimStyle, Opening as PlanOpening, Plan, Room as PlanRoom, Text, Wall as PlanWall, wall_polygons
 from scan2cad.cad.scene import FIXTURE_KINDS, Fixture, parse_module_width
 
 SCHEMA_VERSION = 1
@@ -420,6 +420,15 @@ class DatumConstraint:
     provenance: Provenance = field(default_factory=Provenance)
 
 
+@dataclass
+class DimView:
+    """How a person wants one dimension drawn, see dimensions.py. What is None or empty is as usual."""
+
+    shown: bool | None = None  # in the DXF and DWG
+    side: str = ""  # what offset_mm counts from: the "low" or "high" side of the building, or "inside", the middle of what it measures
+    offset_mm: float = 0.0
+
+
 # --- Derived solve cache (never source of truth!) -------------------------------------------------
 
 
@@ -466,6 +475,8 @@ class DatumModel:
     fixtures: dict[str, DatumFixture] = field(default_factory=dict)
     rooms: dict[str, RoomRecord] = field(default_factory=dict)
     constraints: dict[str, DatumConstraint] = field(default_factory=dict)
+    dim_views: dict[str, DimView] = field(default_factory=dict)
+    dim_style: DimStyle = field(default_factory=DimStyle)
     texts: list[Text] = field(default_factory=list)
     lines: list[list[Pt]] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
@@ -707,6 +718,8 @@ class DatumModel:
         for t in self.texts:
             t.pos, t.height = pt(t.pos), t.height * factor
         self.lines = [[pt(p) for p in line] for line in self.lines]
+        for v in self.dim_views.values():
+            v.offset_mm *= factor
         for c in self.constraints.values():
             c.priority = "reference"
 
@@ -816,14 +829,10 @@ class DatumModel:
                 c = shape.outline_polygon().representative_point()
                 plan.texts.append(Text(fx.label, (rnd(c.x), rnd(c.y)), 180.0))
 
-        # Overall exterior dimensions.
-        ext = [w for w in plan.walls if w.exterior]
-        if ext:
-            for poly in iter_polygons(wall_solids(ext)[0]):
-                x0, y0, x1, y1 = (rnd(v) for v in poly.bounds)
-                if (x1 - x0) >= 2000 and (y1 - y0) >= 2000:
-                    plan.dims.append(DimChain([(x0, y1), (x1, y1)], (0.0, 1000.0)))
-                    plan.dims.append(DimChain([(x0, y0), (x0, y1)], (-1000.0, 0.0)))
+        from scan2cad.cad.dimensions import dimensions  # it needs this module
+
+        plan.dims = [d.chain(rnd) for d in dimensions(self, plan) if d.shown]
+        plan.dim_style = replace(self.dim_style)
 
         plan.meta = dict(self.meta)
         plan.meta["datum_schema_version"] = self.schema_version
@@ -848,6 +857,8 @@ class DatumModel:
             "fixtures": {k: asdict(v) for k, v in self.fixtures.items()},
             "rooms": {k: asdict(v) for k, v in self.rooms.items()},
             "constraints": {k: asdict(v) for k, v in self.constraints.items()},
+            "dim_views": {k: asdict(v) for k, v in self.dim_views.items()},
+            "dim_style": asdict(self.dim_style),
             "texts": [asdict(t) for t in self.texts],
             "lines": [[list(p) for p in pl] for pl in self.lines],
             "meta": dict(self.meta),
@@ -964,6 +975,12 @@ class DatumModel:
                 rounding_tol_mm=float(v.get("rounding_tol_mm", 5.0)),
                 hold=v.get("hold", "auto"), construction=bool(v.get("construction")), derived=bool(v.get("derived")), provenance=_prov(v.get("provenance")),
             )
+        for k, v in data.get("dim_views", {}).items():
+            shown, side = v.get("shown"), str(v.get("side", ""))
+            m.dim_views[k] = DimView(None if shown is None else bool(shown), side if side in ("low", "high", "inside") else "",
+                                     float(v.get("offset_mm", 0.0)))
+        style = data.get("dim_style", {})
+        m.dim_style = DimStyle(style["marks"] if style.get("marks") in DIM_MARKS else "tick", float(style.get("text_mm", 250.0)))
         m.texts = [Text(t["text"], tuple(t["pos"]), float(t.get("height", 200.0)), float(t.get("angle", 0.0)))
                    for t in data.get("texts", [])]
         m.lines = [[tuple(p) for p in pl] for pl in data.get("lines", [])]
