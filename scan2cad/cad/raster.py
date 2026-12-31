@@ -67,6 +67,7 @@ class Page:
     px_per_pt: float = 1.0  # page px per PDF point
     rotation_deg: int = 0  # coarse 90/180/270 auto-rotation applied during load
     dewarped: bool = False  # True if perspective homography sheet rectification was applied
+    printed: dict = field(default_factory=dict)  # the printed dimensions found before, by scale and place
 
 
 def load(data: bytes, filename: str, page: int = 0) -> Page:

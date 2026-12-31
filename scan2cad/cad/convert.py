@@ -22,9 +22,9 @@ import yaml
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
-from scan2cad.cad import ai
-from scan2cad.cad.constrain import constrain
-from scan2cad.cad.datum import DatumModel, PageTransform, lift_from_plan
+from scan2cad.cad import ai, dimensions, printed
+from scan2cad.cad.constrain import _drop_conflicts, constrain
+from scan2cad.cad.datum import DatumModel, FaceRef, PageTransform, lift_from_plan
 from scan2cad.cad.datum_solver import solve_datum
 from scan2cad.cad.dim_chains import (_eval_faceref, _snap_coord_to_model, extract_dim_chain_candidates,
                                       promote_candidates)
@@ -594,6 +594,19 @@ def sync_from_scene(res: Result, run_solver: bool = True) -> SolveReport | None:
     return rep
 
 
+def _printed(res: Result) -> list[printed.Printed]:
+    """The dimensions printed on and around the traced plan. Reading them takes seconds, so they are kept with the page."""
+    k, xs = res.scale.mean, [res.to_px(*p) for w in res.plan.walls for p in (w.a, w.b)]
+    if not xs or res.scale.confidence < 0.5:
+        return []
+    (x0, y0), (x1, y1) = np.min(xs, axis=0), np.max(xs, axis=0)
+    room = 0.3 * max(x1 - x0, y1 - y0)
+    key = (round(k, 2), *(round(v / 50) for v in (x0, y0, x1, y1)))
+    if key not in res.page.printed:
+        res.page.printed[key] = printed.find(res.page.gray, k, (x0 - room, y0 - room, x1 + room, y1 + room))
+    return res.page.printed[key]
+
+
 def build_datum_model(res: Result, filename: str = "", extract_chains: bool = True) -> DatumModel:
     """Lift `res.plan` into a face-clustered `DatumModel`, bind witness dimension chains, and solve."""
     H, W = res.page.gray.shape
@@ -612,8 +625,16 @@ def build_datum_model(res: Result, filename: str = "", extract_chains: bool = Tr
                 areas.append((res.to_mm(*wd.center), v))
     dm = lift_from_plan(res.plan, tr, source_filename=filename, written_areas=areas)
     if extract_chains:
+        places = printed.bind(dm, _printed(res))
+        _drop_conflicts(dm, None)
         cands = extract_dim_chain_candidates(res.page, res.words, dm, dim_lines=res.scale.dim_lines)
+        if places:  # what was found there by its place and length is surer than these
+            parts = [replace(c, stops=[a, b], values_mm=[v], raw_texts=[t], is_overall=False) for c in cands
+                     for a, b, v, t in zip(c.stops, c.stops[1:], c.values_mm, c.raw_texts)]
+            cands = [c for c in parts if not printed.repeats(dm, c.orientation, [s.coord_mm for s in c.stops], c.values_mm[0], 90.0)]
         promote_candidates(dm, cands)
+        solve_datum(dm)
+        dimensions.place(dm, places)
     elif res.datum is not None:
         lost = carry_over(res.datum, dm)
         if lost:
@@ -658,13 +679,21 @@ def carry_over(old: DatumModel, new: DatumModel) -> list[str]:
     Wall and axis ids change when a plan is lifted again, so each dimension is tied to the faces now at the
     same places. Returns the ids of the constraints whose faces are gone.
     """
-    lost = []
+    lost, bare = [], {}
+    walled = {w.axis_id for w in old.walls.values()}
     for cid, c in old.constraints.items():
         stops = []
         for st in c.stops:
             if st.kind == "axis" and st.target_id not in old.axes or st.kind == "wall_face" and st.target_id not in old.walls:
                 break
             at = _eval_faceref(old, st)
+            if st.kind == "axis" and st.target_id not in walled:  # it only carries the end of a printed dimension
+                x = old.axes[st.target_id]
+                if x.id not in bare:
+                    bare[x.id] = new.next_id("X" if x.orientation == "v" else "Y")
+                    new.axes[bare[x.id]] = replace(x, id=bare[x.id], pinned=False)
+                stops.append(FaceRef("axis", bare[x.id]))
+                continue
             ref, _ = _snap_coord_to_model(new, c.orientation, at, 30.0)
             if ref is None:
                 break
@@ -672,6 +701,8 @@ def carry_over(old: DatumModel, new: DatumModel) -> list[str]:
         if c.orientation in ("v", "h") and len(stops) == len(c.stops) and stops:
             nid = cid if cid not in new.constraints else new.next_id("C")
             new.constraints[nid] = replace(c, id=nid, stops=stops)
+            if cid in old.dim_views:
+                new.dim_views[nid] = old.dim_views[cid]
         else:
             lost.append(cid)
     new.dividers.update({k: v for k, v in old.dividers.items() if k not in new.dividers})
@@ -681,6 +712,8 @@ def carry_over(old: DatumModel, new: DatumModel) -> list[str]:
                   and shape.contains(Point(o.label_mm))]
         if len(inside) == 1 and r.written_area_m2 is None:
             r.written_area_m2 = inside[0].written_area_m2
+    new.dim_views.update({k: v for k, v in old.dim_views.items() if k not in old.constraints})
+    new.dim_style = old.dim_style
     new.meta.setdefault("problems", old.meta.get("problems", []))
     new._seq = max(new._seq, old._seq)
     return lost
@@ -714,6 +747,8 @@ def sync_from_datum(res: Result) -> None:
         "style": res.walls.style, "skew_deg": res.page.skew_deg,
     })
     res.scene = as_scene(res.datum) if res.direct else Scene.from_result(res)
+    if not res.direct:
+        res.scene.take_ids(res.plan)
     res.scene.edited = True
     if res.plan.walls:
         H, W = res.page.gray.shape
