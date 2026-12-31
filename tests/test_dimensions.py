@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import ezdwg
 import ezdxf
 import pytest
@@ -158,3 +160,17 @@ def test_dimensions_between_axes_can_be_drawn_and_changed(house):
     assert len(drawn(house)) == 4
     house.edit(op="set_dimension", id="C98", value=4000)
     assert dims(house)["C98"]["mm"] == pytest.approx(4000, abs=0.1) and exactly_constrained(house.res.datum)
+
+
+def test_a_new_dimension_is_drawn_where_it_was_put_and_moves_nothing(house):
+    before = house.res.plan.bounds()
+    act = dict(op="add_constraint", kind="distance", wall_a="W3", face_a="max", wall_b="M", face_b="min", at_mm=2000.0)
+    notes = house.edit(**act, mm=4350)["edit_notes"]
+    cid = re.match(r"dimension (\w+) is shown", notes[0])[1]  # the page selects it by this
+    new = dims(house)[cid]
+    assert (new["mm"], new["line"], new["shown"]) == (4350, 2000, True) and house.res.plan.bounds() == before
+    assert 4350 in drawn(house) and exactly_constrained(house.res.datum)
+    house.client.post(f"{house.url}/undo")
+    assert list(dims(house)) == ["width", "depth"]  # one step
+    house.edit(**act, mm=4000)
+    assert 4000 in drawn(house) and exactly_constrained(house.res.datum)

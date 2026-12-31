@@ -445,8 +445,10 @@ def summary(jid: str, job: Job) -> dict:
 def index():
     page = (STATIC / "index.html").read_text(encoding="utf-8")
     # A new address for a new script also gets round copies that browsers kept from before they had to ask.
-    version = hashlib.sha256((STATIC / "edit.js").read_bytes()).hexdigest()[:12]
-    return HTMLResponse(page.replace("/static/edit.js", f"/static/edit.js?v={version}"), headers={"Cache-Control": "no-cache"})
+    for name in ("edit.js", "tools.js"):
+        version = hashlib.sha256((STATIC / name).read_bytes()).hexdigest()[:12]
+        page = page.replace(f"/static/{name}", f"/static/{name}?v={version}")
+    return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/plan")

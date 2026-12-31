@@ -1003,7 +1003,10 @@ def _edit_direct(res: Result, a: dict, by: str) -> str:
         sync_from_datum(res)
         return f"{op} NOT done: {e}"
     if op == "add_constraint":  # a person who adds a dimension wants to see it
-        dimensions.edit(dm, {"op": "show_dimension", "id": cid, "shown": True}, by)
+        shown = dimensions.edit(dm, {"op": "show_dimension", "id": cid, "shown": True}, by)
+        if a.get("at_mm") is not None:
+            dimensions.edit(dm, {"op": "place_dimension", "id": cid, "at_mm": a["at_mm"]}, by)
+        note = f"{shown}; {note}"
     sync_from_datum(res)
     return note + plan_edit.axis_shifts(dm, before)
 

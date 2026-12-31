@@ -658,6 +658,9 @@ def _place_fixture(dm: DatumModel, a: dict, by: str) -> str:
     count = int(a.get("count") or 1)
     f = as_scene(dm).place_fixture(a["kind"], host, side, near, float(a.get("length_mm") or 600 * count), float(a.get("depth_mm") or 600),
                                    count, str(a.get("label") or ""), -float(a.get("angle_deg") or 0))
+    if not host and near is not None:  # exactly there, not on the nearest 5 mm, so that it can stand against a wall
+        c = f.outline_polygon().centroid
+        f.pos_mm = f.pos_mm[0] + near[0] - c.x, f.pos_mm[1] + near[1] - c.y
     f.id = dm.next_id("F")
     dm.fixtures[f.id] = DatumFixture(f.id, f.kind, f.pos_mm, f.angle_deg, f.length_mm, f.depth_mm, "left" if f.side > 0 else "right",
                                      f.count, f.label, f.host_wall_id, layer=dm.layer_name("fixture"), provenance=Provenance(by))
