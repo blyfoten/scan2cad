@@ -124,8 +124,11 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
   `construction` and of the kinds in `KINDS`, which the linear solver ignores: `parts(dm).place(values)` puts them in place after
   the axes are solved, in an order where each depends only on what came before. Room names, fixtures and dividers have no
   constraint; `_hold()` keeps them at their distance to the nearest wall.
+- `printed.py` finds the dimensions printed on the sheet by their numbers and end ticks, and `bind()` makes them constraints of the plan, wall
+  thicknesses included, for AI readings and traced drawings alike. An end that is at no wall gets a bare axis. `dimensions.place()` then shows
+  them where they are printed. Measures the vision model gives are only used where no printed one was found, and must agree with the plan.
 - `dimensions.py` says which dimensions are drawn, where, and whether they go into the DXF and DWG: the outer measures `width` and `depth`
-  do unless hidden, printed ones and those a person adds are listed under their constraint's id. Choices are in `dm.dim_views`, the look in
+  do unless hidden, and so do the ones `printed.py` found; others that are printed or that a person adds are listed under their constraint's id. Choices are in `dm.dim_views`, the look in
   `dm.dim_style`. Its `OPS` go through `/edit` and are for a person only. `drawDim()` in `edit.js` draws on screen what `dxf.py` writes, so
   change both. Construction dimensions can't be shown under their own id, because `constrain()` replaces them; showing one makes it a dimension of its own.
 - `model3d.py` turns a `Plan` into triangles per material for the web app's 3D view: walls with real openings, doors, windows,

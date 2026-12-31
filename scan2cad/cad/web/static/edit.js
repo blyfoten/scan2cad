@@ -67,7 +67,7 @@ const spaced = (mm) => `${round(mm)}`.replace(/\B(?=(\d{3})+$)/g, " ");
 const dimText = () => Math.max(job.dim_style.text_mm / job.scale.sx, 9 / view.k);  // as high as in the DXF, but always readable
 
 function dimPlace(d, line = d.line) {  // where the number is, in page pixels, and half its size
-  const [x, y] = onDim(d, (d.ends[0] + d.ends[1]) / 2, line), size = dimText(), up = 0.74 * size, half = [spaced(d.mm).length * 0.3 * size, 0.55 * size];
+  const [x, y] = onDim(d, (d.ends[0] + d.ends[1]) / 2 + (d.text || 0), line), size = dimText(), up = 0.74 * size, half = [spaced(d.mm).length * 0.3 * size, 0.55 * size];
   return d.across ? { x, y: y - up, half } : { x: x - up, y, half: [half[1], half[0]] };
 }
 

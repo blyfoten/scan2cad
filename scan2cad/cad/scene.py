@@ -1273,6 +1273,40 @@ class Scene:
         attach_written_constraints(scene, res.words)
         return scene
 
+    def take_ids(self, plan: Plan) -> None:
+        """Give walls and openings the ids they have in `plan`, so that an edit that names one changes that one."""
+        ids: dict[str, str] = {}
+        for k in self.walls:
+            a, b = self.wall_pts(k)
+            near = [(min(max(math.dist(a, w.a), math.dist(b, w.b)), max(math.dist(a, w.b), math.dist(b, w.a))), w.id)
+                    for w in plan.walls if w.exterior == self.walls[k].exterior and w.id not in ids.values()]
+            if near and min(near)[0] <= 100.0:
+                ids[k] = min(near)[1]
+        for k, o in self.openings.items():
+            at = self.wall_as_plan_wall(self.walls[o.wall_id]).point_at(o.offset_mm)
+            near = [(math.dist(at, q.center(plan.wall(q.wall))), q.id)
+                    for q in plan.openings if q.kind == o.kind and q.id not in ids.values()]
+            if near and min(near)[0] <= 100.0:
+                ids[k] = min(near)[1]
+        self._seq = max([self._seq] + [int(n) + 1 for x in (*plan.walls, *plan.openings) if (n := x.id.lstrip("EIOWD")).isdigit()])
+        for k in (*self.walls, *self.openings):  # an id that stands for something else in the plan can't stay either
+            if k not in ids:
+                ids[k] = self.next_id(k.rstrip("0123456789"))
+        for kept in (self.walls, self.openings):
+            items = [(ids[k], x) for k, x in kept.items()]
+            kept.clear()
+            for k, x in items:
+                x.id = k
+                kept[k] = x
+        for x in (*self.openings.values(), *self.fixtures.values(), *self.constraints):
+            for f in ("wall_id", "host_wall_id", "wall_a", "wall_b"):
+                if getattr(x, f, None) in ids:
+                    setattr(x, f, ids[getattr(x, f)])
+            for f in ("ref_a", "ref_b"):
+                if hasattr(x, f):
+                    k, face = getattr(x, f)
+                    setattr(x, f, (ids.get(k, k), face))
+
 
 def apply_printed_wall_thicknesses(scene: Scene, words) -> int:
     """Read wall thickness dimensions printed on the drawing (e.g. '265', '183', '120', '95') and

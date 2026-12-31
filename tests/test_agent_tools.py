@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 from shapely.geometry import LineString
 
@@ -258,3 +260,16 @@ def test_door_hinge_point_and_flush_thickness_step():
 
 
 
+
+
+def test_scene_and_plan_use_the_same_ids(session):
+    res = session.run()
+    assert any(c.priority == "hard" for c in res.datum.constraints.values())  # the plan follows printed dimensions
+    same = [w for w in res.plan.walls if w.id in res.scene.walls]
+    assert len(same) >= 0.8 * len(res.plan.walls)  # the scene cuts a wall where another meets it: those have ids of their own
+    for w in same:
+        a, b = res.scene.wall_pts(w.id)
+        assert min(math.dist(a, w.a) + math.dist(b, w.b), math.dist(a, w.b) + math.dist(b, w.a)) < 100
+    for o in res.plan.openings:
+        if o.id in res.scene.openings:
+            assert res.scene.openings[o.id].kind == o.kind

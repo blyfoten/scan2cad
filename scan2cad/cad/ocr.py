@@ -23,6 +23,13 @@ def _run(img: np.ndarray) -> list[tuple[np.ndarray, str, float]]:
     return [(np.asarray(box, dtype=float), text, float(conf)) for box, text, conf in (res or [])]
 
 
+def read_line(img: np.ndarray) -> tuple[str, float]:
+    """The text in a picture of one line of it, and how sure that is."""
+    res, _ = _engine()(img, use_det=False, use_cls=False)
+    text, conf = res[0][:2] if res else ("", 0.0)
+    return text, float(conf)
+
+
 def read_text(gray: np.ndarray, min_conf: float = 0.5) -> list[Word]:
     """Horizontal text from the page, plus vertical (bottom-to-top) text from a rotated pass."""
     words: list[Word] = []

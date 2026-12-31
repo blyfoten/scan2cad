@@ -205,7 +205,12 @@ def plan_to_doc(plan: Plan) -> ezdxf.document.Drawing:
         for p, q in zip(chain.points, chain.points[1:]):
             base = (p[0] + chain.offset[0], p[1] + chain.offset[1])
             angle = 0 if abs(q[1] - p[1]) < 1e-6 else 90
-            msp.add_linear_dim(base=base, p1=p, p2=q, angle=angle, dimstyle="EZDXF", override=look | bare,
+            place = None
+            if chain.text:  # the number is not in the middle: beside a short one, as on the sheet
+                up = look["dimgap"] + look["dimtxt"] / 2
+                x, y = ((p[0] + q[0]) / 2 + chain.text, base[1] + up) if angle == 0 else (base[0] - up, (p[1] + q[1]) / 2 + chain.text)
+                place = (x, y)
+            msp.add_linear_dim(base=base, p1=p, p2=q, location=place, angle=angle, dimstyle="EZDXF", override=look | bare,
                                dxfattribs=L[Category.DIMENSION]).render()
     return doc
 

@@ -86,6 +86,7 @@ class DimChain:
     points: list[Pt]
     offset: Pt  # displacement vector of the dimension line from the measured points
     id: str = ""  # which dimension of the plan it is, see dimensions.py
+    text: float = 0.0  # how far the number is from the middle, along the line
 
 
 DIM_MARKS = ("tick", "arrow")
@@ -141,7 +142,7 @@ class Plan:
             walls=[Wall(**{**w, "a": tuple(w["a"]), "b": tuple(w["b"])}) for w in d["walls"]],
             openings=[Opening(**o) for o in d["openings"]],
             rooms=[Room(r["name"], [tuple(p) for p in r["polygon"]]) for r in d["rooms"]],
-            dims=[DimChain([tuple(p) for p in c["points"]], tuple(c["offset"]), c.get("id", "")) for c in d["dims"]],
+            dims=[DimChain([tuple(p) for p in c["points"]], tuple(c["offset"]), c.get("id", ""), c.get("text", 0.0)) for c in d["dims"]],
             dim_style=DimStyle(**d.get("dim_style", {})),
             texts=[Text(t["text"], tuple(t["pos"]), t["height"], t.get("angle", 0.0)) for t in d.get("texts", [])],
             lines=[[tuple(p) for p in pl] for pl in d.get("lines", [])],

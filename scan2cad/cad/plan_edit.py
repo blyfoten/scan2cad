@@ -398,6 +398,9 @@ def _modify_wall(dm: DatumModel, a: dict, by: str) -> str:
         size = t or dm.wall_thickness(wid)
         w.outer_sign = _outer_sign(dm, dm.axes[w.axis_id].orientation, dm.wall_face_mm(wid)) if exterior else 0
         w.thickness_class_id = dm.add_thickness_class("exterior" if exterior else "interior", size, tol_mm=1.0, provenance=Provenance(by)).id
+        for c in dm.constraints.values():
+            if t and c.kind == "distance" and all(s.kind == "wall_face" and s.target_id == wid for s in c.stops):
+                c.values_mm, c.provenance = [dm.wall_thickness(wid)], Provenance(by)  # the thickness as it was printed
     p, q = _mm(dm, a, "x0", "y0"), _mm(dm, a, "x1", "y1")
     if p or q:
         old = visible_ends(dm, wid)

@@ -261,7 +261,7 @@ def overlay(res: Result) -> dict:
         across = 1 if abs(p[1] - q[1]) < 1e-6 else 0
         layers[Category.DIMENSION.value].append({
             "type": "dim", "id": chain.id, "shown": d.shown if d else True, "constraint": d and d.constraint, "role": d and d.role,
-            "mm": math.dist(p, q), "ends": sorted((p[1 - across], q[1 - across])), "across": across, "line": p[across] + off[across],
+            "mm": math.dist(p, q), "ends": sorted((p[1 - across], q[1 - across])), "across": across, "text": chain.text, "line": p[across] + off[across],
             "span": list(d.span) if d else [p[across]] * 2, "p": px((p[0] + off[0], p[1] + off[1])), "q": px((q[0] + off[0], q[1] + off[1])),
             "e1": [px(p), px((p[0] + off[0], p[1] + off[1]))], "e2": [px(q), px((q[0] + off[0], q[1] + off[1]))],
             "label": f"{round(math.dist(p, q)):,}".replace(",", " ")})

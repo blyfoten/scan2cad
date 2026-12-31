@@ -16,6 +16,7 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 
+from scan2cad.cad import dimensions, printed
 from scan2cad.cad import plan as cad
 from scan2cad.cad.constrain import constrain
 from scan2cad.cad.datum import DatumModel, FaceRef, PageTransform, ZoneDivider, lift_from_plan
@@ -107,6 +108,8 @@ def _straight_walls(solid, tol: float, thickest: float) -> list[tuple[float, flo
                     continue
                 run = np.r_[False, grid[j0:j1].all(axis=0), False].astype(int)
                 for i0, i1 in zip(np.flatnonzero(np.diff(run) == 1), np.flatnonzero(np.diff(run) == -1)):
+                    if (xs if not flip else ys)[i1] - (xs if not flip else ys)[i0] < across[j1] - across[j0]:
+                        continue  # wider than long: it is found the other way round
                     found.add((j0, j1, i0, i1) if not flip else (i0, i1, j0, j1))
     left, walls = size * full, []
     while found and left.sum() > 1:
@@ -114,14 +117,47 @@ def _straight_walls(solid, tol: float, thickest: float) -> list[tuple[float, flo
             j0, j1, i0, i1 = r
             return left[j0:j1, i0:i1].sum() / min(ys[j1] - ys[j0], xs[i1] - xs[i0])  # uncovered length
 
-        best = max(found, key=lambda r: (round(gain(r)), -(r[1] - r[0]) * (r[3] - r[2])))
-        if gain(best) < 2 * tol:
+        found = {r for r in found if gain(r) >= 2 * tol}
+        if not found:
             break
+        # A side that runs inside the solid is not a face of the wall: that strip is only a part of a thicker wall.
+        best = max(found, key=lambda r: (round(gain(r) - _inside(full, left, xs, ys, r)), round(gain(r)), -(r[1] - r[0]) * (r[3] - r[2])))
         j0, j1, i0, i1 = best
+        walls += _uncovered_parts(left, xs, ys, best, thickest)
         left[j0:j1, i0:i1] = 0
         found.discard(best)
-        walls.append((xs[i0], ys[j0], xs[i1], ys[j1]))
     return walls
+
+
+def _inside(full, left, xs, ys, r) -> float:
+    """How much of the uncovered length of a strip has more solid beside it."""
+    j0, j1, i0, i1 = r
+    if xs[i1] - xs[i0] < ys[j1] - ys[j0]:
+        full, left, xs, (j0, j1, i0, i1) = full.T, left.T, ys, (i0, i1, j0, j1)
+    beside = np.zeros(i1 - i0, bool)
+    for j in (j0 - 1, j1):
+        if 0 <= j < len(full):
+            beside |= full[j, i0:i1]
+    return float(np.diff(xs[i0:i1 + 1])[beside & left[j0:j1, i0:i1].any(axis=0)].sum())
+
+
+def _uncovered_parts(left, xs, ys, r, thickest: float) -> list[tuple[float, float, float, float]]:
+    """A strip without the long stretches where a thicker wall already is. Walls that only cross it are no such stretch."""
+    j0, j1, i0, i1 = r
+    flip = xs[i1] - xs[i0] < ys[j1] - ys[j0]
+    at, side = (ys[j0:j1 + 1], (xs[i0], xs[i1])) if flip else (xs[i0:i1 + 1], (ys[j0], ys[j1]))
+    bare = left[j0:j1, i0:i1].any(axis=1 if flip else 0)
+    runs = [[at[k], at[k + 1]] for k in np.flatnonzero(bare)]
+    parts = [runs[0]]
+    for a, b in runs[1:]:
+        if a - parts[-1][1] <= thickest:
+            parts[-1][1] = b
+        else:
+            parts.append([a, b])
+    reach = side[1] - side[0]  # into the thicker wall, so that they are joined
+    lo, hi = at[0], at[-1]
+    parts = [(lo if a - lo <= thickest else a - reach, hi if hi - b <= thickest else b + reach) for a, b in parts]
+    return [(side[0], a, side[1], b) if flip else (a, side[0], b, side[1]) for a, b in parts]
 
 
 def _angled_walls(solid, thickest: float) -> list[tuple[np.ndarray, np.ndarray, float]]:
@@ -305,8 +341,20 @@ def _close_corners(model: DatumModel) -> None:
                 end.offset_mm = model.wall_face_mm(other.id, "outer") - out * t / 2 - model.axes[other.axis_id].pos_mm
 
 
+def _printed(plan: Plan) -> list[printed.Printed]:
+    if plan.sheet is None:
+        return []
+    k, (ox, oy) = plan.mm_per_px, plan.origin_px
+    x0, y0, x1, y1 = (v / k for v in plan.outline.bounds)
+    room = 0.3 * max(x1 - x0, y1 - y0)
+    return printed.find(plan.sheet.gray, k, (x0 + ox - room, y0 + oy - room, x1 + ox + room, y1 + oy + room), 0.015 if _rough(plan) else 0.006)
+
+
 def to_datum(plan: Plan, filename: str = "") -> DatumModel:
-    """The reading as a solved parametric plan. Printed dimensions that fit each other are made exact."""
+    """The reading as a solved parametric plan. Printed dimensions that fit each other are made exact.
+
+    The model gives only the longest of them, and only what they measure. All of them, and where they are, are read
+    from the picture here."""
     flat = to_plan(plan)
     k, (ox, oy) = plan.mm_per_px, plan.origin_px
     W, H = plan.sheet.size if plan.sheet else (0, plan.outline.bounds[3] / k + oy)
@@ -327,6 +375,7 @@ def to_datum(plan: Plan, filename: str = "") -> DatumModel:
         did = model.next_id("D")
         model.dividers[did] = ZoneDivider(did, *line.coords)
 
+    places = printed.bind(model, _printed(plan), 0.5 * DIM_REACH * span if _rough(plan) else 0.0)
     candidates = []
     for value, a, b in plan.dimensions:
         dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
@@ -334,8 +383,10 @@ def to_datum(plan: Plan, filename: str = "") -> DatumModel:
             continue
         orientation = "v" if dx > dy else "h"
         ends = [p[0] + ox * k if dx > dy else H * k - oy * k - p[1] for p in (a, b)]
+        if printed.repeats(model, orientation, ends, value, DIM_REACH * span):
+            continue
         faces = _measured_faces(model, orientation, sorted(ends), value, DIM_REACH * span, 0.004 if _rough(plan) else 0.01)
-        if faces and _rough(plan):  # by now lengths are good to a percent: the reading has this one wrong
+        if faces and (_rough(plan) or places):  # by now lengths are good to a percent: the reading has this one wrong
             a, b = (model.wall_face_mm(ref.target_id, ref.face) for ref, _ in faces)
             if abs(b - a - value) > 25.0 + 0.01 * value:
                 continue
@@ -344,6 +395,7 @@ def to_datum(plan: Plan, filename: str = "") -> DatumModel:
             candidates.append(DimChainCandidate(orientation, 0.0, stops, [float(value)], [f"{value:g}"], 0.9, "reading"))
     promote_candidates(model, sorted(candidates, key=lambda c: sum(s.snap_err_mm for s in c.stops)))
     constrain(model)
+    dimensions.place(model, places)
     return model
 
 

@@ -2,7 +2,8 @@
 
 There are two kinds, each with an id. "width" and "depth" ("width2", ... for a second building) are the outer measures. All
 others are the distances in dm.constraints that are printed on the sheet or added by a person; their id is that of the
-constraint. The outer measures are in the DXF unless they are hidden, the others only when they are switched on.
+constraint. The outer measures are in the DXF unless they are hidden, and so are those found on the sheet, which place()
+puts where they are printed. The others are only when they are switched on.
 
 A person's choices are in dm.dim_views, by that id, and the look of all of them in dm.dim_style. A line keeps its distance to the
 outside of the building, or to the middle of what it measures when it is drawn inside.
@@ -19,7 +20,7 @@ from scan2cad.cad import constrain
 from scan2cad.cad.datum import DIM_MARKS, DatumConstraint, DatumModel, DimView, FaceRef, Provenance, parse_length_mm
 from scan2cad.cad.dxf import iter_polygons
 from scan2cad.cad.plan import DimChain, Plan, wall_solids
-from scan2cad.cad.plan_edit import EditError, _spans
+from scan2cad.cad.plan_edit import EditError, _spans, apply
 
 OUT = 1000.0  # how far outside the building the outer measures are drawn
 SAME = 1.0
@@ -38,6 +39,7 @@ class Dimension:
     also: list[str] = field(default_factory=list)  # other constraints that measure the same
     role: str | None = None  # "decides" | "derived" | "check"; None when no constraint measures the same yet
     building: tuple[float, float] = field(default=(0.0, 0.0), repr=False)
+    text: float = 0.0  # how far the number is from the middle, along the line
 
     @property
     def mm(self) -> float:
@@ -48,7 +50,7 @@ class Dimension:
         points, off = [(rnd(v), rnd(at)) for v in self.ends], (0.0, rnd(self.line - at))
         if self.orientation == "h":
             points, off = [(y, x) for x, y in points], (off[1], off[0])
-        return DimChain(points, off, self.id)
+        return DimChain(points, off, self.id, rnd(self.text))
 
 
 def _place(dm: DatumModel, did: str, span: tuple[float, float], building: tuple[float, float], usual: DimView) -> tuple[float, bool]:
@@ -56,6 +58,10 @@ def _place(dm: DatumModel, did: str, span: tuple[float, float], building: tuple[
     where = view if view.side else usual
     base = {"low": building[0], "high": building[1]}.get(where.side, (span[0] + span[1]) / 2)
     return base + where.offset_mm, usual.shown if view.shown is None else view.shown
+
+
+def _text(dm: DatumModel, did: str) -> float:
+    return dm.dim_views[did].text_mm if did in dm.dim_views else 0.0
 
 
 def dimensions(dm: DatumModel, plan: Plan) -> list[Dimension]:
@@ -69,7 +75,7 @@ def dimensions(dm: DatumModel, plan: Plan) -> list[Dimension]:
         for did, orientation, ends, span, usual in ((f"width{n}", "v", (x0, x1), (y0, y1), DimView(True, "high", OUT)),
                                                     (f"depth{n}", "h", (y0, y1), (x0, x1), DimView(True, "low", -OUT))):
             line, shown = _place(dm, did, span, span, usual)
-            out.append(Dimension(did, orientation, ends, span, line, shown, building=span))
+            out.append(Dimension(did, orientation, ends, span, line, shown, building=span, text=_text(dm, did)))
     whole = {"v": 1, "h": 0}
     building = {o: (min(b[i] for b in boxes), max(b[i + 2] for b in boxes)) if boxes else None for o, i in whole.items()}
     reach = {w.id: (lo, hi) for o in "vh" for w, _, _, lo, hi in _spans(dm, o)}
@@ -87,8 +93,9 @@ def dimensions(dm: DatumModel, plan: Plan) -> list[Dimension]:
         if ends[1] - ends[0] < SAME:
             continue
         role = "derived" if c.derived else "check" if c.priority == "reference" else "decides"
+        own = (view := dm.dim_views.get(c.id)) is not None and bool(view.side)  # drawn at a place of its own, like a repeat on the sheet
         same = next((d for d in out if d.orientation == c.orientation and all(abs(a - b) < SAME for a, b in zip(d.ends, ends))), None)
-        if same:
+        if same and not own:
             if same.constraint is None:
                 same.constraint, same.role = c.id, role
             same.also.append(c.id)
@@ -99,7 +106,7 @@ def dimensions(dm: DatumModel, plan: Plan) -> list[Dimension]:
         number = int(re.sub(r"\D", "", c.id) or 0)
         spread = (0.2 + 0.6 * (number * 0.382 % 1) - 0.5) * (span[1] - span[0])  # so that they can be told apart
         line, shown = _place(dm, c.id, span, around, DimView(False, "inside", spread))
-        out.append(Dimension(c.id, c.orientation, ends, span, line, shown, c.id, role=role, building=around))
+        out.append(Dimension(c.id, c.orientation, ends, span, line, shown, c.id, role=role, building=around, text=_text(dm, c.id)))
     return out
 
 
@@ -132,7 +139,13 @@ def _outer_faces(dm: DatumModel, d: Dimension) -> list[FaceRef]:
 
 
 def _set(dm: DatumModel, did: str, value: float, fixed: str, by: str) -> str:
-    if did in dm.constraints:
+    c = dm.constraints.get(did)
+    if c is not None and c.kind == "distance" and len({s.target_id for s in c.stops}) == 1:  # both faces of one wall: its thickness
+        constrain.release(dm)
+        note = apply(dm, {"op": "modify_wall", "id": c.stops[0].target_id, "thickness_mm": value}, None, by)
+        constrain.constrain(dm, keep=did)
+        return note
+    if c is not None:
         return constrain.set_dimension(dm, did, value, fixed, by)
     d = _find(dm, did)
     cid = d.constraint
@@ -159,13 +172,33 @@ def _show(dm: DatumModel, did: str, shown: bool, by: str) -> str:
     return f"dimension {did} is {'shown' if shown else 'hidden'}"
 
 
+def _side(d: Dimension, at: float) -> tuple[str, float]:
+    low, high = d.building
+    side, base = ("low", low) if at < low else ("high", high) if at > high else ("inside", (d.span[0] + d.span[1]) / 2)
+    return side, at - base
+
+
 def _move(dm: DatumModel, did: str, at: float) -> str:
     d = _find(dm, did)
     view = _view(dm, d.id)
-    low, high = d.building
-    view.side, base = ("low", low) if at < low else ("high", high) if at > high else ("inside", (d.span[0] + d.span[1]) / 2)
-    view.offset_mm = at - base
+    view.side, view.offset_mm = _side(d, at)
     return f"moved dimension {d.id}"
+
+
+def place(dm: DatumModel, places: dict[str, tuple[float, float]]) -> None:
+    """Draw dimensions where they are on the sheet. For each constraint: where its line is, and how far the number is from the middle."""
+    plan, places = dm.compile_to_plan(), dict(places)
+    for d in dimensions(dm, plan):
+        printed = next((c for c in d.also if c in places), None)
+        if OUTER.match(d.id) and printed:  # an outer measure that is printed is drawn there
+            line, text = places.pop(printed)
+            dm.dim_views[d.id] = DimView(True, *_side(d, line), text)
+    for cid in places:
+        dm.dim_views[cid] = DimView(True, "inside")  # each on its own, also those that measure the same
+    for d in dimensions(dm, plan):
+        if d.id in places:
+            line, text = places[d.id]
+            dm.dim_views[d.id] = DimView(True, *_side(d, line), text)
 
 
 def _style(dm: DatumModel, marks: str | None, text_mm: float | None) -> str:

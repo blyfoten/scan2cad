@@ -427,6 +427,7 @@ class DimView:
     shown: bool | None = None  # in the DXF and DWG
     side: str = ""  # what offset_mm counts from: the "low" or "high" side of the building, or "inside", the middle of what it measures
     offset_mm: float = 0.0
+    text_mm: float = 0.0  # how far the number is from the middle, along the line
 
 
 # --- Derived solve cache (never source of truth!) -------------------------------------------------
@@ -720,6 +721,7 @@ class DatumModel:
         self.lines = [[pt(p) for p in line] for line in self.lines]
         for v in self.dim_views.values():
             v.offset_mm *= factor
+            v.text_mm *= factor
         for c in self.constraints.values():
             c.priority = "reference"
 
@@ -978,7 +980,7 @@ class DatumModel:
         for k, v in data.get("dim_views", {}).items():
             shown, side = v.get("shown"), str(v.get("side", ""))
             m.dim_views[k] = DimView(None if shown is None else bool(shown), side if side in ("low", "high", "inside") else "",
-                                     float(v.get("offset_mm", 0.0)))
+                                     float(v.get("offset_mm", 0.0)), float(v.get("text_mm", 0.0)))
         style = data.get("dim_style", {})
         m.dim_style = DimStyle(style["marks"] if style.get("marks") in DIM_MARKS else "tick", float(style.get("text_mm", 250.0)))
         m.texts = [Text(t["text"], tuple(t["pos"]), float(t.get("height", 200.0)), float(t.get("angle", 0.0)))
