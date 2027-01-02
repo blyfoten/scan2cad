@@ -46,6 +46,11 @@ to look around, scroll to zoom, and change the heights of walls, doors and windo
 Your browser's graphics card does the work through WebGPU: a clean picture within a minute on a laptop, a finer one after some minutes. Without
 WebGPU you get a simpler picture.
 
+"Download STEP" in the 3D view gives the walls with their door and window openings, and the floor, as solids for other CAD programs,
+with the heights shown there. "SolidCraft" gives the same as a SolidCraft design to go on working in, where the heights are parameters. Doors, windows and fixtures themselves are not in it. It needs
+[SolidCraft](https://github.com/tangency-labs/solidcraft): set `SOLIDCRAFT_CLI` to the path of its command line program, tested with
+version 0.81.0. In Docker, mount the program's folder read-only.
+
 ## Test
 
 ```bash

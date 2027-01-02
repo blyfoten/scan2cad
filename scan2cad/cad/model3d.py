@@ -141,17 +141,30 @@ def _reach(o: Opening, h: Heights) -> tuple[float, float]:
     return (h.sill, h.window) if o.kind == "window" else (0.0, h.door)
 
 
+def wall_shape(plan: Plan):
+    """All walls seen from above, without their openings."""
+    return unary_union(wall_solids(plan.walls)).buffer(0.5, join_style="mitre").buffer(-0.5, join_style="mitre")
+
+
+def wall_holes(plan: Plan, h: Heights) -> list[tuple]:
+    """From which height, to which, and where seen from above each opening goes through its wall."""
+    return [(*_reach(o, h), o.cut(plan.wall(o.wall))) for o in plan.openings]
+
+
+def wall_layers(solid, holes: list[tuple], top: float) -> tuple[list[float], list]:
+    """Levels from 0 to `top`, and the shape of the walls between each two of them, which is the same all the way up."""
+    levels = sorted({0.0, top, *(z for lo, hi, _ in holes for z in (lo, hi))})
+    return levels, [solid.difference(unary_union([c for lo, hi, c in holes if lo <= z0 and hi >= z1]))
+                    for z0, z1 in zip(levels, levels[1:])]
+
+
 def _add_walls(mesh: Mesh, plan: Plan, h: Heights, ground) -> None:
-    solid = unary_union(wall_solids(plan.walls)).buffer(0.5, join_style="mitre").buffer(-0.5, join_style="mitre")
-    holes = [(*_reach(o, h), o.cut(plan.wall(o.wall))) for o in plan.openings]
-    levels = sorted({0.0, h.wall, *(z for lo, hi, _ in holes for z in (lo, hi))})
-    # Between two levels the walls have the same shape all the way up. Level faces are needed only where the shape changes.
-    layers = [solid.difference(unary_union([c for lo, hi, c in holes if lo <= z0 and hi >= z1]))
-              for z0, z1 in zip(levels, levels[1:])]
+    levels, layers = wall_layers(wall_shape(plan), wall_holes(plan, h), h.wall)
 
     def facing(mid, out) -> str:
         return "plaster" if ground.contains(Point(mid[0] + 5 * out[0], mid[1] + 5 * out[1])) else "facade"
 
+    # Level faces are needed only where the shape changes.
     for i, layer in enumerate(layers):
         mesh.sides(layer, levels[i], levels[i + 1], facing)
         if i + 1 < len(layers):
