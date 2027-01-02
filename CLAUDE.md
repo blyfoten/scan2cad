@@ -134,6 +134,9 @@ invalidates `.reading_cache/`, so the next benchmark run costs model quota.
 - `model3d.py` turns a `Plan` into triangles per material for the web app's 3D view: walls with real openings, doors, windows,
   floors and fixtures, but no roof, since a floor plan shows none. Heights are not in the plan or in `.d2c.json`; the usual ones and the
   words that decide a room's floor are in `standards/model3d.yaml`.
+- `step.py` gives the same walls and floor as solids, in a STEP file or a SolidCraft design (`GET /api/jobs/{id}/model.step`, `.sc`), made by SolidCraft's command line
+  program (`SOLIDCRAFT_CLI`, one fixed version, checked by the separate `solidcraft-pin` repository), started per file. It works out the
+  volume itself and hands out nothing that holds another one or that SolidCraft warns about. Tests make real files only when it is set.
 - `web/static/view3d.js` path traces that model with WebGPU, in the browser, so the server needs no graphics card. Call the
   tracer's `renderSample()` every frame, also while it compiles, or it never gets ready. Its libraries are a committed bundle, see
   `web/vendor/README.md`. To see it in headless Chrome, start it with

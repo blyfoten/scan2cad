@@ -50,6 +50,7 @@ from scan2cad.cad.plan_edit import EditError, as_scene
 from scan2cad.cad.residual import compute_residual
 from scan2cad.cad.plan import Opening, Wall, wall_solids
 from scan2cad.cad.scene import Fixture, Scene
+from scan2cad.cad.step import StepError, write_solid
 from scan2cad.cad.web import saved
 from scan2cad.reading import models as readers
 from scan2cad.reading.pipeline import read_sheet
@@ -1121,12 +1122,9 @@ def plan_to_go_on_with(jid: str):
             "scale": {"source": res.scale.source, "confidence": res.scale.confidence}, "warnings": res.warnings}
 
 
-@app.get("/api/jobs/{jid}/model3d")
-def model3d(jid: str, wall: str = "", door: str = "", sill: str = "", window: str = ""):
-    """The plan as triangles for the 3D view. A height that is left out gets the usual value of the plan's profile."""
-    res = _job(jid).result
-    dm = res.datum
-    usual = default_heights(dm.profile if dm is not None else "generic")
+def _heights(res: Result, wall: str, door: str, sill: str, window: str) -> tuple[Heights, Heights]:
+    """The heights asked for, and the usual ones of the plan's profile, which those left out get."""
+    usual = default_heights(res.datum.profile if res.datum is not None else "generic")
     given = {}
     for name, text in {"wall": wall, "door": door, "sill": sill, "window": window}.items():
         if text.strip():
@@ -1136,6 +1134,28 @@ def model3d(jid: str, wall: str = "", door: str = "", sill: str = "", window: st
     heights = replace(usual, **given)
     if heights.problem():
         raise HTTPException(400, f"{heights.problem()}.")
+    return heights, usual
+
+
+@app.get("/api/jobs/{jid}/model.{fmt}")
+def solid_model(jid: str, fmt: Literal["step", "sc"], wall: str = "", door: str = "", sill: str = "", window: str = ""):
+    """Walls with their openings, and the floor, as a solid model: STEP for any CAD program, or a SolidCraft design. Heights as
+    for the 3D view."""
+    job = _job(jid)
+    heights, _ = _heights(job.result, wall, door, sill, window)
+    try:
+        data = write_solid(job.result.plan, heights, fmt)
+    except StepError as e:
+        raise HTTPException(422, str(e)) from e
+    return Response(data, media_type="model/step" if fmt == "step" else "application/octet-stream", headers=_attachment(f"{job.name}.{fmt}"))
+
+
+@app.get("/api/jobs/{jid}/model3d")
+def model3d(jid: str, wall: str = "", door: str = "", sill: str = "", window: str = ""):
+    """The plan as triangles for the 3D view. A height that is left out gets the usual value of the plan's profile."""
+    res = _job(jid).result
+    dm = res.datum
+    heights, usual = _heights(res, wall, door, sill, window)
     fixtures = [Fixture(f.id, f.kind, f.pos_mm, f.angle_deg, f.length_mm, f.depth_mm, 1 if f.side == "left" else -1, f.count)
                 for f in dm.fixtures.values()] if dm is not None else []
     return {**build_model(res.plan, heights, fixtures), "usual": asdict(usual)}

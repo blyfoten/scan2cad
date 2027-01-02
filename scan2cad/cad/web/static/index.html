@@ -229,6 +229,8 @@
           <button id="corner3d" title="See the whole house at an angle">Corner</button>
           <button id="top3d" title="Look straight down">Top</button>
           <button id="save3d" title="Save the picture as it is now">Save picture</button>
+          <button data-solid="step" title="Walls with their openings, and the floor, as solids with these heights, for any CAD program">Download STEP</button>
+          <button data-solid="sc" title="The same as a SolidCraft design, to go on working in. The heights are parameters there">SolidCraft</button>
         </div>
       </details>
       <div id="status3d"></div>
@@ -1152,6 +1154,23 @@ document.querySelectorAll("[data-h3d]").forEach(i => i.onchange = async () => {
 $("sunaz").oninput = $("sunel").oninput = () => view3d?.setSun(+$("sunaz").value, +$("sunel").value);
 $("corner3d").onclick = () => view3d?.look("corner");
 $("top3d").onclick = () => view3d?.look("top");
+document.querySelectorAll("[data-solid]").forEach(b => b.onclick = async () => {
+  const name = job.name, fmt = b.dataset.solid;
+  b.disabled = true;
+  error3d("");
+  try {
+    const r = await fetch(`/api/jobs/${job.id}/model.${fmt}?${new URLSearchParams(heights3d)}`);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = `${name}.${fmt}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (err) {
+    error3d(err instanceof TypeError ? "The server could not be reached." : err.message);
+  }
+  b.disabled = false;
+});
 $("save3d").onclick = async () => {
   if (!view3d) return;
   const a = document.createElement("a");
